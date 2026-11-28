@@ -16,10 +16,10 @@
   },
   "dependencies": {
     "clsx": "^2.1.1",
-    "lucide-react": "^1.66.0",
+    "lucide-react": "^1.80.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
