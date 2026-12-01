@@ -32,7 +32,7 @@
   },
   "overrides": {
     "glob": "^14.0.3",
-    "minimatch": "^11.0.3",
+    "minimatch": "^11.0.10",
     "ip-address": "^10.7.5",
     "fast-uri@3": "^3.1.9",
     "fast-uri@4": "^4.2.3"
