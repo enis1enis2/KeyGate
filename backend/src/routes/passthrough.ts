@@ -13,18 +13,66 @@ import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
 import { errorMessage } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
 
-// Hop-by-hop headers (RFC 9110 §7.6.1) describe a single connection and must not be
-// relayed to the upstream; forwarding them risks response/request framing confusion.
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade',
+// DECISION: Request headers are allowlisted rather than blocklisted (which is what the audit
+// finding called for). The gateway is a shared egress boundary: a client `Cookie`, `Forwarded`
+// or `X-Forwarded-*`/`X-Real-IP` header must never reach api.openai.com, and an arbitrary client
+// header must not be able to smuggle credentials or tenant hints upstream. Provider auth comes
+// from the provider spec (`applyAuth`), never from the client, so nothing here authenticates.
+const FORWARDED_REQUEST_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'content-type',
+  'idempotency-key',
+  'user-agent',
+  // Conditional/paged reads keep file and batch passthrough usable.
+  'range',
+  'if-match',
+  'if-none-match',
+  'if-modified-since',
+  'if-unmodified-since',
+  'prefer',
+  // Provider-version negotiation that callers legitimately need on OpenAI/Anthropic APIs.
+  'openai-beta',
+  'openai-organization',
+  'openai-project',
+  'anthropic-version',
+  'anthropic-beta',
 ]);
+const FORWARDED_REQUEST_PREFIXES = ['openai-', 'anthropic-'];
+
+// Response headers are allowlisted for the same reason: an upstream `Set-Cookie` must not
+// overwrite cookies on the gateway origin, and upstream internals stay upstream.
+const FORWARDED_RESPONSE_HEADERS = new Set([
+  'accept-ranges',
+  'cache-control',
+  'content-disposition',
+  'content-range',
+  'content-type',
+  'date',
+  'etag',
+  'last-modified',
+  'location',
+  'request-id',
+  'retry-after',
+  'vary',
+  'x-request-id',
+]);
+const FORWARDED_RESPONSE_PREFIXES = ['x-ratelimit-', 'openai-', 'anthropic-'];
+
+function isForwardedRequestHeader(lower: string): boolean {
+  return (
+    FORWARDED_REQUEST_HEADERS.has(lower) ||
+    FORWARDED_REQUEST_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
+}
+
+function isForwardedResponseHeader(lower: string): boolean {
+  return (
+    FORWARDED_RESPONSE_HEADERS.has(lower) ||
+    FORWARDED_RESPONSE_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
+}
 
 // DECISION: The wildcard resolves against the provider base_url. Dot segments (literal or
 // percent-encoded, forward or backslash separated) would let the client escape the base
@@ -120,19 +168,13 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
     const selectedKey = candidateKeys[0]!.key;
     const decryptedKey = decryptSecret(selectedKey.encrypted_key, selectedKey.iv, selectedKey.tag);
 
-    // Pass through client headers while stripping host/auth framing and hop-by-hop headers.
+    // Forward only the allowlisted client headers (see FORWARDED_REQUEST_HEADERS); everything
+    // else — cookies, proxy identity, client-supplied auth — is dropped here.
     const forwardHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(request.headers)) {
       const lower = k.toLowerCase();
-      if (
-        lower !== 'host' &&
-        lower !== 'authorization' &&
-        lower !== 'content-length' &&
-        !HOP_BY_HOP_HEADERS.has(lower) &&
-        v
-      ) {
-        forwardHeaders[k] = Array.isArray(v) ? v[0]! : v;
-      }
+      if (!v || !isForwardedRequestHeader(lower)) continue;
+      forwardHeaders[lower] = Array.isArray(v) ? v[0]! : v;
     }
 
     // Apply upstream auth
@@ -185,13 +227,12 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
 
       // DECISION: The response is streamed chunk-by-chunk instead of buffered, so large files
       // and SSE streams pass through with bounded memory. Length/encoding headers are dropped
-      // because fetch already decoded the body: keeping them would desync the client.
+      // because fetch already decoded the body: keeping them would desync the client. Only the
+      // response headers in FORWARDED_RESPONSE_HEADERS are relayed (no upstream `Set-Cookie`).
       const forwarded: Record<string, string> = {};
       upstreamRes.headers.forEach((val, k) => {
         const lower = k.toLowerCase();
-        if (['content-encoding', 'transfer-encoding', 'content-length', 'connection'].includes(lower)) {
-          return;
-        }
+        if (!isForwardedResponseHeader(lower)) return;
         forwarded[lower] = val;
       });
       forwarded['x-trace-id'] = traceId;

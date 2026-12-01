@@ -39,6 +39,7 @@ function json(res: http.ServerResponse, status: number, payload: unknown): void 
 interface RawResponse {
   status: number;
   body: string;
+  raw: string;
 }
 
 // Raw socket request so the exact request-target reaches the server unnormalized
@@ -65,7 +66,22 @@ function parseResponse(data: string): RawResponse {
   return {
     status: statusMatch ? Number(statusMatch[1]) : 0,
     body: bodyIdx >= 0 ? data.slice(bodyIdx + 4) : '',
+    raw: data,
   };
+}
+
+function decodeChunked(body: string): string {
+  const out: string[] = [];
+  let rest = body;
+  for (;;) {
+    const eol = rest.indexOf('\r\n');
+    if (eol < 0) break;
+    const size = Number.parseInt(rest.slice(0, eol), 16);
+    if (!Number.isFinite(size) || size <= 0) break;
+    out.push(rest.slice(eol + 2, eol + 2 + size));
+    rest = rest.slice(eol + 2 + size + 2);
+  }
+  return out.join('');
 }
 
 function rawGet(port: number, target: string, extraHeaders: string[] = []): Promise<RawResponse> {
@@ -108,6 +124,18 @@ function createMockServer(): http.Server {
       }
       if (pathname === '/v1/models') {
         return json(res, 200, { object: 'list', data: [] });
+      }
+      // Echoes the headers the proxy actually forwarded, and adds response headers that must
+      // not reach the client (Set-Cookie / X-Upstream-Secret).
+      if (pathname === '/v1/headers') {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('X-Request-Id', 'req-mock-1');
+        res.setHeader('X-RateLimit-Remaining', '42');
+        res.setHeader('Set-Cookie', 'upstream_session=1; HttpOnly');
+        res.setHeader('X-Upstream-Secret', 'internal-only');
+        res.writeHead(200);
+        res.end(JSON.stringify({ received: req.headers }));
+        return;
       }
       if (pathname === '/v1/moderations') {
         return json(res, 200, { id: 'modr_sec', results: [{ flagged: false }] });
@@ -417,6 +445,51 @@ describe('passthrough pool scope', () => {
     expect(res.status).toBe(403);
     const body = JSON.parse(res.body || '{}') as { error?: { code?: string } };
     expect(body.error?.code).toBe('model_not_allowed');
+  });
+});
+
+// ---------------------------------------------------------------------
+// F. Passthrough forwards only the allowlisted headers
+// ---------------------------------------------------------------------
+describe('passthrough header hygiene', () => {
+  it('drops cookies, proxy identity and client-supplied auth headers', async () => {
+    const res = await rawGet(appPort, '/v1/passthrough/sec-upstream/headers', [
+      `Authorization: Bearer ${fullToken}`,
+      'Cookie: admin_session=super-secret',
+      'X-Forwarded-For: 10.1.2.3',
+      'X-Real-IP: 10.1.2.3',
+      'Proxy-Authorization: Basic Zm9vOmJhcg==',
+      'X-Client-Secret: leak-me',
+      'OpenAI-Beta: assistants=v2',
+      'Accept: application/json',
+    ]);
+    expect(res.status).toBe(200);
+    const payload = JSON.parse(decodeChunked(res.body)) as { received: Record<string, string> };
+    const received = payload.received;
+
+    expect(received['accept']).toBe('application/json');
+    expect(received['openai-beta']).toBe('assistants=v2');
+    for (const dropped of [
+      'cookie',
+      'x-forwarded-for',
+      'x-real-ip',
+      'proxy-authorization',
+      'x-client-secret',
+    ]) {
+      expect(received[dropped]).toBeUndefined();
+    }
+  });
+
+  it('does not relay Set-Cookie or unlisted upstream response headers', async () => {
+    const res = await rawGet(appPort, '/v1/passthrough/sec-upstream/headers', [
+      `Authorization: Bearer ${fullToken}`,
+    ]);
+    expect(res.status).toBe(200);
+    const headers = res.raw.toLowerCase();
+    expect(headers).toContain('x-request-id: req-mock-1');
+    expect(headers).toContain('x-ratelimit-remaining: 42');
+    expect(headers).not.toContain('set-cookie');
+    expect(headers).not.toContain('x-upstream-secret');
   });
 });
 
