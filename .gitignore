@@ -28,6 +28,10 @@ playwright-report/
 blob-report/
 audit-artifacts/
 
+# Python bytecode (Home Assistant integration)
+__pycache__/
+*.pyc
+
 # Editors / OS
 .vscode/*
 !.vscode/extensions.json
