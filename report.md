@@ -1189,12 +1189,13 @@ No alert is open. The repository stores no provider key: upstream credentials ar
 AES-256-GCM at rest and the only secrets in CI come from `secrets.*`. If an alert ever appears, the
 response is rotate → revoke → clean history → record, per `memory-bank/runbook.md`.
 
-### 10.3 Code scanning (CodeQL) — 11 alert records, 0 open
+### 10.3 Code scanning (CodeQL) — 12 alert records, 0 open (9 fixed, 3 dismissed as accepted risk)
 
 Code scanning had never run, so the alerts endpoint returned `404 no analysis found`. `.github/workflows/codeql.yml`
 was added (push to `main`, pull requests, weekly, `build-mode: none`), which produced the first
 analysis and 7 findings. All 7 were fixed in source. Moving the two request-forgery sinks by a few
-lines made CodeQL re-report each flow as a new alert (#8–#11); source comments in the form
+lines made CodeQL re-report each flow as a new alert (#8–#11), and the DECISION 17 hardening that
+moved the passthrough sink added #12; source comments in the form
 `// codeql[js/request-forgery]` are **not** honoured by code scanning in this setup (verified: the
 alert moved with the sink line and stayed open), so those two flows are dismissed as accepted risk
 rather than silently suppressed.
@@ -1209,12 +1210,19 @@ rather than silently suppressed.
 | 6 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:154` | The passthrough `fetch` uses a URL derived from the client path plus provider auth templating | The client path is constrained to the admin-configured provider base, and the final URL is re-parsed after `applyAuth` to assert protocol, origin and base-path prefix before the fetch | **Dismissed — accepted risk** |
 | 7 | high | `js/incomplete-multi-character-sanitization` | `backend/src/engine/search.ts:112` | `stripHtml` decoded entities *after* `replace(/<[^>]*>/g, '')`, so `&lt;script&gt;` could be reconstituted into a tag | Entities are decoded first and tags are removed by a linear `indexOf` scanner in one pass; regression test asserts an entity-encoded `<script>` cannot survive | **Fixed** |
 | 8–11 | critical | `js/request-forgery` | `quick-add.ts:291`, `passthrough.ts:181` | Re-reports of #5/#6 after the sink lines moved during remediation | Same controls as #5/#6; #10/#11 closed as fixed by the re-analysis, #8/#9 dismissed | **Closed (2) / dismissed (2)** |
+| 12 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:241` | Third re-report of the passthrough flow: the DECISION 17 hardening moved the sink from line 181 to 241 | Same controls as #6, plus a closed redirect hop — the passthrough `fetch` sets `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed (regression test: `backend/tests/security.test.ts` block F) | **Dismissed — accepted risk** |
 
-Dismissal reason on #8/#9: `won't fix`, with this comment recorded on the alert:
+Dismissal reason on #8/#9 (and, since 2026-12-02, #12): `won't fix`, with this comment recorded on the alert:
 
 > By design: the upstream host is the admin-configured provider base, not untrusted input. Clients
 > only choose a path inside that base; non-HTTP schemes, embedded credentials and metadata hosts are
 > rejected. An allowlist would break LAN/self-hosted use. See report.md 10.3.
+
+#12 (same flow, re-reported at `passthrough.ts:241`) was dismissed on 2026-12-02 with the same
+reason and a 280-character variant of that comment, extended with: "Protocol, origin and base path
+are re-checked after auth templating, and redirects are no longer followed (`redirect: 'manual'`;
+`security.test.ts` block F)." The alert record reports `state: dismissed`,
+`dismissed_reason: won't fix`, dismissed by the repository owner.
 
 This is an accepted design risk, not a claim that the data flow is absent. Compensating controls:
 provider base URLs are set by authenticated admins only, the client path cannot change host,
@@ -1222,8 +1230,14 @@ protocol or escape the base path, upstream keys are encrypted at rest, and every
 recorded in the request log. If KeyGate is ever exposed to untrusted admin accounts, add a
 configurable egress allowlist (and a private-IP block behind a feature flag) before that happens.
 
+The table records each alert's status at audit time. The API now reports #5 and #6 as `fixed` —
+re-analyses after the remediation stopped flagging those flows — while #8, #9 and #12 remain
+`dismissed` with reason `won't fix`; no alert is open.
+
 Verification: `npm run typecheck`, `npm run lint` and `npm test` (141 tests) pass in `backend/`.
-The alerts endpoint reports **0 open** as of `358b798`; `v0.1.4` was published by the auto-release
+The alerts endpoint reported **0 open** as of `358b798` (that was before #12); as of 2026-12-02 it
+reports **12 records, 0 open** — 9 fixed, 3 dismissed as accepted risk (#8, #9, #12). `v0.1.4` was
+published by the auto-release
 workflow from the same commit. The workflow also runs weekly so a new query pack reports without a
 code change.
 
@@ -1352,8 +1366,9 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 ### 12.5 Standing risks (unchanged, accepted)
 
 - **SSRF sinks** (`quick-add` probe, passthrough): admin-configured provider base URLs only; CodeQL
-  #8/#9 dismissed with the recorded rationale in §10.3. Adding an egress allowlist is the next step
-  if untrusted admins ever exist.
+  #8/#9/#12 dismissed with the recorded rationale in §10.3. Redirects are no longer followed by the
+  passthrough, the quick-add probe or the provider test runner, which closes the redirect hop;
+  adding an egress allowlist is still the next step if untrusted admins ever exist.
 - **Frontend coverage** stays low (11.51 %) because the tab screens have no tests; the ratchet prevents
   regression but does not pretend the UI is covered.
 - **CSP** allows `style-src 'unsafe-inline'` for the Tailwind/React inline styles; script and connect
