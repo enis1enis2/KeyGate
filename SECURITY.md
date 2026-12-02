@@ -68,6 +68,8 @@ treated with priority and are handled privately until a fix is shipped.
 - Passthrough path confinement and pool scoping.
 - Outbound egress policy for provider fetches (`KEYGATE_EGRESS_POLICY`).
 - Admin identity (`KEYGATE_ADMIN_TOKENS`) and the append-only admin audit trail.
+- Opt-in token lifecycle (`KEYGATE_TOKEN_LIFECYCLE_ENABLED`): database-backed admin tokens,
+  rotation, expiry and revocation for admin and gateway tokens.
 - Client-supplied trace-id validation.
 - Response security headers and CSP.
 - Dependency supply-chain (npm packages, GitHub Actions).
@@ -138,12 +140,34 @@ not recorded, and request bodies are never stored because they can contain upstr
 `GET /api/audit` returns the newest entries (optionally filtered by actor) and the console's
 **Audit Trail** tab reads it; nothing in the application updates or deletes a row.
 
+## Token Lifecycle (opt-in)
+
+`KEYGATE_TOKEN_LIFECYCLE_ENABLED=true` bounds the lifetime and blast radius of a leaked admin or
+gateway token. It is off by default, so an upgrade changes no existing behaviour: admin auth stays
+purely environment-backed and the lifecycle endpoints answer `403`.
+
+When enabled, admin identities are seeded into the `admin_tokens` table on first use and that table
+becomes the source of truth, so a revoked or expired token stops authenticating even though it is
+still present in the process environment. `/api/admin-tokens` lists tokens (hash, prefix/suffix and
+metadata only — never the secret), issues new ones, and supports rotate, revoke and expiry. Rotation
+replaces the hash in place and the previous token is rejected immediately.
+
+Gateway keys gain `POST /api/gateway-keys/:id/rotate` and `POST /api/gateway-keys/:id/expiry`.
+Rotation keeps the key id, scopes, limits and usage history; only the bearer secret changes. New
+keys and rotations default to `KEYGATE_TOKEN_TTL_DAYS` (30), and `expires_in_days: 0` means no
+expiry. Revocation remains available whether or not the feature is enabled.
+
+A crash-safe recovery path exists for an expired admin token: set a new `KEYGATE_ADMIN_TOKEN` and
+restart (its hash is seeded automatically), or disable the lifecycle flag to return to env-only
+auth. The first-boot gateway token printed to the container log is still sensitive; rotate or
+delete it after setup.
+
 ## Security Audit History
 
 This project underwent a security audit following the Cloudflare
 `security-audit-skill` methodology (recon → coverage-led hunting → adversarial
 validation with bounded local fixtures). All findings were confirmed with
-regression tests and verified against `npm test` (122/122), typecheck, and lint.
+regression tests and verified against `npm test` (196/196), typecheck, and lint.
 
 ### Key findings and fixes (all with regression tests)
 
@@ -213,14 +237,15 @@ regression tests and verified against `npm test` (122/122), typecheck, and lint.
   release cycle.
 - Critical/security patches are released promptly; non-critical updates land in
   the next minor release.
-- `npm audit fix` is run as part of the CI pipeline where safe to do so.
+- CI runs `npm audit --omit=dev --audit-level=high` in both workspaces; the full audit (including
+  dev dependencies) is run locally before a release rather than by `npm audit fix` in CI.
 
 ### Recent Dependency Fixes
 
 | Package | Vulnerability | Severity | Fix |
 | :--- | :--- | :--- | :--- |
 | `@vitest/mocker` | GHSA-qxg6-89mg-rqv8 (code injection via unauthenticated manual mock registration) | moderate | Updated to `^4.1.12` |
-| `@vitest/mocker` | GHHA-xp26-3454-mjwp (Windows backslash traversal bypass) | moderate | Updated to `^4.1.12` |
+| `@vitest/mocker` | GHSA-xp26-3454-mjwp (Windows backslash traversal bypass) | moderate | Updated to `^4.1.12` |
 
 (critical and high severity vulnerabilities are blocked from merging via `npm audit`
 in CI)
@@ -278,7 +303,7 @@ After any security-related change, the following must pass:
 
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 warnings
-- `npm test` — 122/122 tests green
+- `npm test` — 196/196 tests green
 - `npm audit` — 0 vulnerabilities
 - A targeted smoke test of the affected surface (e.g., the management guard,
   passthrough confinement, or the pre-auth hook)

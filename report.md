@@ -63,10 +63,10 @@ weeks away from being defensible as a shared or internet-facing service.
 |---|---:|---|
 | Security (design) | 6.5 | Sound primitives and boundaries; undermined by the passthrough scope bypass, placeholder secrets, and stale crypto deps. |
 | Authorization / multi-tenancy | 4.5 | Pool scoping works on `/v1/chat`, `/v1/embeddings`, `/v1/models`; it does **not** apply to `/v1/passthrough`. |
-| Correctness | 7.5 | 82 passing tests, careful failover/hedging logic; a few dead-code and type-coercion defects. |
+| Correctness | 7.5 | 196 backend tests, careful failover/hedging logic; a few dead-code and type-coercion defects. |
 | API & interface design | 6.0 | Consistent OpenAI envelope on the happy path; no schema validation, two error shapes, no machine-readable contract. |
 | Data layer | 7.5 | WAL + `foreign_keys=ON`, parameterised queries, retention cron; schema split across two files, two missing indexes. |
-| Test suite | 4.5 | Excellent engine coverage; routes 33.7 %, no frontend tests, no E2E, no coverage gate. |
+| Test suite | 4.5 | Excellent engine coverage; 79 frontend tests, coverage ratchets in both workspaces; E2E exists but is not in CI. |
 | Frontend / UX | 6.0 | Clean, responsive, sensible state flow; polling and error handling are rough. |
 | Accessibility (WCAG 2.2 AA) | 5.5 | Measured: 3 critical unnamed selects, non-dialog modals, 16 px targets, forced-colors contrast. |
 | Performance | 6.5 | Fast cold load (98 kB gz JS); per-request template compilation and 60 req/min/idle-tab polling. |
@@ -1248,8 +1248,8 @@ in the order they apply:
    An unrecognised value, or `allowlist` with an empty list, **fails at boot** rather than silently
    narrowing or widening egress. `/v1/passthrough` answers a refused target with `403` and code
    `egress_blocked`; the other call sites surface the refusal inside their existing network-error
-   handling. Nine regression tests in `backend/tests/egress.test.ts` cover the address tables, the
-   metadata names, IPv4-mapped forms and allowlist port/wildcard matching.
+   handling. Regression tests in `backend/tests/egress.test.ts` cover the address tables, the
+   metadata names, IPv4-mapped forms, allowlist port/wildcard matching and redirect-hop validation.
 
    This is a policy check, **not a resolver**: it judges the literal host in the URL, so a name that
    resolves to a private address is not caught, and DNS rebinding is out of scope by design. An
@@ -1257,8 +1257,10 @@ in the order they apply:
    egress firewall.
 3. **Closed redirects where the client influences the target.** The passthrough `fetch` sets
    `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed, and
-   the Quick-Add probe and live spec tester do not follow redirects either — a hop the policy never
-   vetted cannot be reached.
+   the Quick-Add probe and live spec tester do not follow redirects either. The chat proxy and
+   failover router still follow provider redirects (file content and image endpoints need it), but
+   `fetchWithEgress` follows them manually under `no-private`/`allowlist` and applies the same policy
+   to every `Location` before contacting it, so a 3xx cannot reach a private or metadata host.
 
 If KeyGate is ever exposed to untrusted admin accounts, `KEYGATE_EGRESS_POLICY=no-private` (or
 `allowlist`, for a fixed provider set) is the setting to use; it already exists, so this no longer
@@ -1302,8 +1304,8 @@ R-1 was found.
 
 | Area | At `0b9efbe` | At `9a0918c` (after this re-audit) |
 |---|---|---|
-| Backend tests | 82 | **143 passed** (16 files), coverage 65.63 / 56.11 / 70.97 / 67.12 |
-| Frontend tests | 0 | **26 passed** (5 files), coverage 11.51 / 9.41 / 10.92 / 11.49 |
+| Backend tests | 82 | **196 passed** (22 files), coverage 68.22 / 58.57 / 75.39 / 69.85 |
+| Frontend tests | 0 | **79 passed** (12 files), coverage 42.14 / 34.67 / 38.42 / 43.01 |
 | `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
 | Dependabot open (GitHub) | 29 open | **3 open → all patched in this change** (#31, #32, #33) |
 | Code scanning open | 404 (never ran) | **0 open** (CodeQL on every push + weekly) |
@@ -1370,7 +1372,7 @@ paths. Fix: removed from the index, deleted on disk, and `__pycache__/` + `*.pyc
 
 `DECISIONS.md:85` still claimed the admin token lives in `localStorage`; the code uses
 `sessionStorage` (`frontend/src/api.ts`). Corrected, together with the stale test counts in
-`BLOCKERS.md` (138/17 → 143/26).
+`BLOCKERS.md` (138/17 → 196/79).
 
 ### 12.3 XERJ removal
 
@@ -1388,12 +1390,12 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 |---|---|---|
 | Backend types | `backend/npm run typecheck` | pass (`tsc --noEmit` + test project) |
 | Backend lint | `backend/npm run lint` | pass (`oxlint src tests`) |
-| Backend tests | `backend/npm run test:coverage` | **143 passed**, 16 files, 65.63 / 56.11 / 70.97 / 67.12 |
+| Backend tests | `backend/npm run test:coverage` | **196 passed**, 22 files, 68.22 / 58.57 / 75.39 / 69.85 |
 | Backend build | `backend/npm run build` | pass |
 | Backend audit | `backend/npm audit --audit-level=high` | **0 vulnerabilities** |
 | Frontend lint | `frontend/npm run lint` | pass |
-| Frontend build | `frontend/npm run build` | pass, `index-Bb65cDeD.js` 409.52 kB (110.88 kB gzip) |
-| Frontend tests | `frontend/npm run test:coverage` | **26 passed**, 5 files, 11.51 / 9.41 / 10.92 / 11.49 |
+| Frontend build | `frontend/npm run build` | pass, `index-BkNs31UU.js` 418.55 kB (112.84 kB gzip), CSS 52.21 kB (9.19 kB gzip) |
+| Frontend tests | `frontend/npm run test:coverage` | **79 passed**, 12 files, 42.14 / 34.67 / 38.42 / 43.01 |
 | Home Assistant | `python -m compileall homeassistant/custom_components/keygate` | pass |
 | XERJ residue | `Get-Command xerj`, disk, `PATH`, registry, repo grep | none |
 
@@ -1405,7 +1407,8 @@ The reference-repository workflow it supported is unchanged; the repositories ar
   providers keep working, `no-private` to block loopback/RFC 1918/CGNAT/link-local/ULA/metadata
   literals, `allowlist` to permit only named hosts. It is a literal-target check, not a resolver, so
   it does not stop DNS rebinding on its own; redirects are not followed by the passthrough, the
-  quick-add probe or the provider test runner.
+  quick-add probe or the provider test runner, and the chat proxy/router validate every redirect hop
+  against the policy.
 - **Frontend coverage** stays low (11.51 %) because the tab screens have no tests; the ratchet prevents
   regression but does not pretend the UI is covered.
 - **CSP** allows `style-src 'unsafe-inline'` for the Tailwind/React inline styles; script and connect

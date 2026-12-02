@@ -191,3 +191,25 @@ This document summarizes key architectural and technical judgment calls made whi
   - **Constant-time, no early exit**: `authenticateAdmin()` compares the presented token against every configured identity and only then picks the match, so response timing does not reveal which token matched. The winning name lands on `request.adminActor`.
   - **Audit trail**: new append-only `admin_audit` table (`id`, `actor`, `method`, `path`, `status_code`, `client_ip`, `created_at`) written from a Fastify `onResponse` hook — after the status is known — for every mutating (`POST`/`PUT`/`PATCH`/`DELETE`) request under `/api/*`. Rejected attempts are recorded as `unauthenticated`; reads, `/metrics` and `/v1/*` traffic are not. The path is the *normalized* one the router served, so `/%61pi/keys` is recorded as `/api/keys`. Request bodies are never stored choice: admin mutations carry upstream API keys.
   - **Visibility**: `GET /api/audit` (limit clamped to 1–500, optional `actor` filter) and a read-only **Audit Trail** tab under Observe in the console. The application never updates or deletes audit rows.
+
+---
+
+### DECISION 19: Token Lifecycle Is Opt-In and Database-Backed
+- **Rationale**: The audit trail names *who* changed something, but a leaked admin or gateway token lived until an operator noticed. Expiry alone is not enough either: revocation has to survive a restart, and rotation must not detach a gateway key from its scopes, limits or usage history. Making that unconditional would break deployments that authenticate solely from the environment, so the whole model is behind a flag.
+- **Implementation**:
+  - `KEYGATE_TOKEN_LIFECYCLE_ENABLED` (default `false`) and `KEYGATE_TOKEN_TTL_DAYS` (default `30`, `0` = no default expiry). With the flag off, admin auth stays env-only and every lifecycle endpoint answers `403`; revocation of a gateway key remains available either way.
+  - When enabled, `admin_tokens` (`id`, `actor`, `token_hash`, `token_prefix`, `token_suffix`, `is_active`, `expires_at`, timestamps) becomes the source of truth. Env identities are seeded on first authenticate with `INSERT ... ON CONFLICT(token_hash) DO NOTHING`, so a revoked env token stays revoked across restarts and changing the env value creates a new row.
+  - `GET/POST /api/admin-tokens` list (metadata only, never the secret) and issue tokens; `POST /api/admin-tokens/:id/rotate|revoke|expiry` rotate the hash in place, deactivate it, or set/clear expiry. `GET /api/gateway-keys/:id` semantics are unchanged; `POST /api/gateway-keys/:id/rotate` and `/expiry` rotate the secret while keeping id, scopes, limits and history.
+  - New and rotated tokens default to `KEYGATE_TOKEN_TTL_DAYS`. The first-boot gateway key follows the same default. Recovery from an expired sole admin token: set a new `KEYGATE_ADMIN_TOKEN` and restart, or disable the flag.
+  - The console (`GatewayKeysTab`) exposes rotate, expiry and the expiry column; Home Assistant exposes `rotate_gateway_key` and `set_gateway_key_expiry`. Admin-token lifecycle is deliberately API-only so the UI/HA never hold more than the single credential they were configured with.
+
+---
+
+### DECISION 20: Redirect Hops Are Re-Validated Against the Egress Policy
+- **Rationale**: The egress policy originally judged only the configured base URL, so an allowed provider could answer `302 Location: http://169.254.169.254/...` and the chat proxy or failover router would follow it with the operator's credential attached. The passthrough and probe paths already refused redirects; the shared provider fetch did not.
+- **Implementation**:
+  - `fetchWithEgress()` enforces the policy on the initial URL and then follows redirects manually under `no-private`/`allowlist`, validating each `Location` before any request is made to it. The `any` default keeps native redirect following because every target is permitted by definition.
+  - At most five hops; the redirect body is cancelled before validation so a refused target cannot leave an unread socket, and an invalid `Location` is refused with a message that names only the source host.
+  - Method/body follow the Fetch rules: `303` and `301`/`302` on non-GET/HEAD become a bodyless `GET`, and the body's headers (`content-length`, `content-type`, `content-encoding`, `content-language`, `content-location`, `transfer-encoding`, `expect`) are removed with it. `307`/`308` preserve method and body.
+  - Credentials (`authorization`, `cookie`, `x-api-key`, `api-key`, `x-goog-api-key`) are stripped on a cross-origin hop so a provider key is never handed to an unrelated host, even one the allowlist permits.
+  - Regression coverage lives in `backend/tests/egress.test.ts` (policy tables, allowlist matching, refused hops, body/header dropping on redirect) and `backend/tests/egress-chat-redirect.test.ts` (end-to-end chat through a redirecting provider).

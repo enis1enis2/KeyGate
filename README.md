@@ -133,6 +133,8 @@ The full list, with comments, is in [`.env.example`](.env.example). The settings
 | `KEYGATE_MASTER_KEY_PREVIOUS` | — | Comma-separated retired keys, accepted for decryption only during rotation |
 | `KEYGATE_ADMIN_TOKEN` | *required in production* | Bearer token for `/api/*` and `/metrics` (recorded in the audit trail as `owner`) |
 | `KEYGATE_ADMIN_TOKENS` | — | Optional named admin tokens (`name:token`, comma-separated) so the audit trail can name the actor |
+| `KEYGATE_TOKEN_LIFECYCLE_ENABLED` | `false` | Opt-in admin/gateway token rotation, expiry and revocation; admin identities become database-backed |
+| `KEYGATE_TOKEN_TTL_DAYS` | `30` | Default lifetime for newly issued or rotated tokens when the lifecycle feature is enabled (`0` = no default expiry) |
 | `KEYGATE_REQUIRE_AUTH` | `true` | Gateway bearer checks on `/v1/*` (cannot be disabled in production) |
 | `KEYGATE_DB_PATH` | `./data/keygate.sqlite` | SQLite database location |
 | `TRUST_PROXY` | `false` | `true` or comma-separated proxy addresses/CIDRs, for correct client IPs behind a proxy |
@@ -158,6 +160,22 @@ Rotation is a two-key operation, so the gateway stays online:
 
 The script is idempotent, skips rows already on the current key, and reports any row it cannot
 decrypt without printing secrets.
+
+### Token lifecycle (opt-in)
+
+Set `KEYGATE_TOKEN_LIFECYCLE_ENABLED=true` to bound the lifetime of leaked tokens. It is off by
+default, so existing deployments keep their current env-only admin token and no new endpoints
+answer.
+
+- Admin env identities are copied into SQLite on first use and can be listed, rotated, expired and
+  revoked through `/api/admin-tokens`. Rotation returns a new `kg-admin_…` token once and stops the
+  old token immediately.
+- Gateway keys gain `POST /api/gateway-keys/:id/rotate` and `POST /api/gateway-keys/:id/expiry`.
+  New keys and rotations default to `KEYGATE_TOKEN_TTL_DAYS`; `expires_in_days: 0` means never.
+- When the flag is off, admin auth remains env-only and the lifecycle endpoints answer `403`.
+
+If the only admin token has expired, recover by setting a new `KEYGATE_ADMIN_TOKEN` and restarting
+(the new hash is seeded automatically), or disable the lifecycle flag to return to env-only auth.
 
 ## API reference
 
@@ -198,13 +216,24 @@ Audit Trail**.
 | Endpoint | Methods | Description |
 | :--- | :--- | :--- |
 | `/api/providers` | `GET`, `POST` | List and save declarative provider specs |
+| `/api/providers/{id}` | `GET` | Read one provider spec |
+| `/api/providers/presets` | `GET` | Built-in provider presets |
+| `/api/providers/scan` | `POST` | Probe a base URL for models and health |
+| `/api/providers/quick-add` | `POST` | Create a provider from a base URL and key |
 | `/api/providers/wizard/draft` | `POST` | Draft a provider spec from a cURL command |
 | `/api/providers/test` | `POST` | Live test runner showing the mapped request and response |
 | `/api/keys` | `GET`, `POST`, `PUT`, `DELETE` | Encrypted upstream keys, health metrics, daily budgets |
 | `/api/aliases` | `GET`, `POST`, `DELETE` | Pools: target chain, strategy, endpoint hint, daily caps |
 | `/api/pricing` | `GET`, `POST`, `DELETE` | `model_pricing` rows (USD per million tokens) |
-| `/api/gateway-keys` | `GET`, `POST`, `DELETE` | Issue and revoke client bearer tokens with rpm/tpm limits and pool scope |
+| `/api/gateway-keys` | `GET`, `POST` | List and issue client bearer tokens with rpm/tpm limits and pool scope |
+| `/api/gateway-keys/{id}` | `DELETE` | Permanently delete a key record |
+| `/api/gateway-keys/{id}/revoke` | `POST` | Revoke a key; its bearer token is rejected immediately |
+| `/api/gateway-keys/{id}/rotate`, `/expiry` | `POST` | Rotate a key's bearer token or set its expiry (lifecycle enabled) |
+| `/api/admin-tokens` | `GET`, `POST` | List or issue database-backed admin tokens (lifecycle enabled) |
+| `/api/admin-tokens/{id}/rotate`, `/revoke`, `/expiry` | `POST` | Rotate, revoke or set expiry on an admin token (lifecycle enabled) |
 | `/api/logs` | `GET` | Filterable request traces with status, provider, model, endpoint and cost |
+| `/api/history` | `GET` | Stored prompt/completion history (when `HISTORY_ENABLED=true`) |
+| `/api/history/pools` | `GET` | Pools that have stored history |
 | `/api/audit` | `GET` | Append-only admin audit trail: actor, method, path, status, client IP |
 | `/api/dashboard/stats` | `GET` | KPIs, spend today, per-pool usage and over-budget keys |
 

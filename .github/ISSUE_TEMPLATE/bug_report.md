@@ -55,7 +55,7 @@ Anything else relevant, e.g. a failing test case, logs from `mock-dbg.mjs`.
 ### 🔒 Security bug report
 
 **Do not use this template for security issues.** Instead, follow
-[`SECURITY.md`](SECURITY.md) and report privately via GitHub's private
+[`SECURITY.md`](../../SECURITY.md) and report privately via GitHub's private
 vulnerability reporting, a security advisory, or contact the maintainers
 directly.
 

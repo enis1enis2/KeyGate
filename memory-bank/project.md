@@ -28,7 +28,7 @@ rotation is a redeploy of every client.
 | Layer | Choice |
 | :--- | :--- |
 | Runtime | Node.js 22+ (container ships Node 26) |
-| Backend | Fastify 5, TypeScript, `better-sqlite3`, `zod` |
+| Backend | Fastify 5, TypeScript, `better-sqlite3` (route schemas are JSON Schema) |
 | Frontend | React 19, Vite, Tailwind CSS 4, TypeScript |
 | Database | SQLite in WAL mode, schema created on boot |
 | Crypto | AES-256-GCM with a key derived from `KEYGATE_MASTER_KEY` |
@@ -51,7 +51,6 @@ backend/            Fastify service
   tests/            Vitest suites
 frontend/           React admin console (builds into backend/public)
   src/demo/         Browser-only mock API + seed data for the Pages demo
-demo/               Legacy static demo (kept for reference, no longer deployed)
 providers/          Declarative provider specs (YAML)
 homeassistant/      Home Assistant custom component
 docs/               Integration guides (SDK, n8n)
