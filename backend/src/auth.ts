@@ -18,8 +18,17 @@ export interface AuthResult {
   authenticated: boolean;
   keyId?: string;
   key?: GatewayKeyRecord;
+  /** Admin identity that authenticated a management request (see KEYGATE_ADMIN_TOKENS). */
+  actor?: string;
   error?: string;
   denial?: AuthDenial;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Set by the management auth hook; consumed by the audit trail. */
+    adminActor?: string;
+  }
 }
 
 function readBearerToken(request: FastifyRequest): string | null {
@@ -232,11 +241,23 @@ export function authenticateAdmin(request: FastifyRequest): AuthResult {
     };
   }
 
-  if (!constantTimeEquals(rawToken, CONFIG.adminToken)) {
+  // DECISION: Compare against every configured identity and pick the match afterwards, so the
+  // response time does not reveal how many tokens were tried or which one matched. The winning
+  // name becomes the actor on the request and in the audit trail; a shared legacy token is
+  // recorded as `owner` (see DEFAULT_ADMIN_ACTOR).
+  let actor: string | null = null;
+  for (const identity of CONFIG.adminIdentities) {
+    if (constantTimeEquals(rawToken, identity.token) && actor === null) {
+      actor = identity.name;
+    }
+  }
+
+  if (!actor) {
     return denialResult('invalid_token', 'Invalid admin token.');
   }
 
-  return { authenticated: true };
+  request.adminActor = actor;
+  return { authenticated: true, actor };
 }
 
 // DECISION: Route matching and guard checks must agree on the request-target. The router

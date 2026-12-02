@@ -4,6 +4,7 @@ import type {
   ModelAlias, 
   GatewayKey, 
   RequestLog, 
+  AdminAuditEntry,
   DashboardStats,
   ProviderTestResult,
   ModelPricing,
@@ -294,6 +295,20 @@ export async function fetchLogs(filters?: { status?: string; provider_id?: strin
 
   const res = await apiFetch(`/api/logs?${params.toString()}`);
   if (!res.ok) throw new Error('Failed to fetch logs');
+  return res.json();
+}
+
+export async function fetchAuditLog(options?: {
+  actor?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<AdminAuditEntry[]> {
+  const params = new URLSearchParams();
+  if (options?.actor) params.set('actor', options.actor);
+  if (options?.limit) params.set('limit', String(options.limit));
+  const query = params.toString();
+  const res = await apiFetch(`/api/audit${query ? `?${query}` : ''}`, { signal: options?.signal });
+  if (!res.ok) throw new Error('Failed to fetch the audit trail');
   return res.json();
 }
 

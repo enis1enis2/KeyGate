@@ -92,6 +92,65 @@ const previousMasterKeys = (process.env.KEYGATE_MASTER_KEY_PREVIOUS ?? '')
 
 const adminToken = requireSecret('KEYGATE_ADMIN_TOKEN', DEV_FALLBACK_ADMIN_TOKEN, 'management API authentication');
 
+export interface AdminIdentity {
+  /** Actor name recorded on every management mutation this token performs. */
+  name: string;
+  token: string;
+}
+
+const ADMIN_ACTOR_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+/** The identity the legacy single KEYGATE_ADMIN_TOKEN is recorded as. */
+export const DEFAULT_ADMIN_ACTOR = 'owner';
+
+// DECISION: A single shared admin token cannot answer "who changed this" after an incident, but
+// per-person credentials must not break the deployments that already run with one token. So
+// KEYGATE_ADMIN_TOKEN stays and is recorded as `owner`, while KEYGATE_ADMIN_TOKENS adds named
+// tokens (`ops:<token>,ci:<token>`). Every malformed entry is a boot failure: an entry that was
+// silently ignored would look like working per-person credentials while collapsing to one actor.
+export function parseAdminIdentities(primaryToken: string, rawNamed: string | undefined): AdminIdentity[] {
+  const identities: AdminIdentity[] = [{ name: DEFAULT_ADMIN_ACTOR, token: primaryToken }];
+
+  for (const entry of (rawNamed ?? '').split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+
+    const separator = trimmed.indexOf(':');
+    if (separator <= 0 || separator === trimmed.length - 1) {
+      throw new Error(`[KeyGate] KEYGATE_ADMIN_TOKENS entry "${trimmed}" must be name:token.`);
+    }
+
+    const name = trimmed.slice(0, separator).trim().toLowerCase();
+    const token = trimmed.slice(separator + 1).trim();
+
+    if (!ADMIN_ACTOR_PATTERN.test(name)) {
+      throw new Error(
+        `[KeyGate] KEYGATE_ADMIN_TOKENS name "${name}" must be 1-32 lowercase letters, digits, dots, dashes or underscores.`
+      );
+    }
+    if (token.length < MIN_SECRET_LENGTH) {
+      throw new Error(
+        `[KeyGate] KEYGATE_ADMIN_TOKENS token for "${name}" must be at least ${MIN_SECRET_LENGTH} characters long.`
+      );
+    }
+    if (looksLikePlaceholder(token)) {
+      throw new Error(
+        `[KeyGate] Placeholder token detected in KEYGATE_ADMIN_TOKENS for "${name}". ` +
+          `Generate a real value, e.g. \`openssl rand -hex 32\`.`
+      );
+    }
+    if (identities.some((identity) => identity.name === name)) {
+      throw new Error(`[KeyGate] Duplicate admin identity "${name}" in KEYGATE_ADMIN_TOKENS.`);
+    }
+    if (identities.some((identity) => identity.token === token)) {
+      throw new Error('[KeyGate] KEYGATE_ADMIN_TOKENS reuses a token already assigned to another identity.');
+    }
+
+    identities.push({ name, token });
+  }
+
+  return identities;
+}
+
 function parsePositiveInt(name: string, fallback: number): number {
   const parsed = Number.parseInt(process.env[name] ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -174,6 +233,7 @@ export const CONFIG = {
   masterKey: derivedMasterKey,
   previousMasterKeys,
   adminToken,
+  adminIdentities: parseAdminIdentities(adminToken, process.env.KEYGATE_ADMIN_TOKENS),
   dbPath: process.env.KEYGATE_DB_PATH || path.resolve(process.cwd(), 'data', 'keygate.sqlite'),
   requireAuth,
   // Empty list means "same-origin only": no CORS headers are emitted.

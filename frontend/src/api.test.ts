@@ -6,6 +6,7 @@ import {
   clearHistory,
   deleteGatewayKey,
   errorMessage,
+  fetchAuditLog,
   fetchHistory,
   fetchLogs,
   fetchProviders,
@@ -163,6 +164,40 @@ describe('error handling', () => {
     expect(urls[0]).toBe('/api/logs?status=error&endpoint=embeddings&limit=25');
     expect(urls[1]).toBe('/api/history?pool=fast&limit=50');
     expect(urls[2]).toBe('/api/history?pool=slow%20pool');
+  });
+});
+
+describe('fetchAuditLog', () => {
+  beforeEach(() => {
+    setAdminToken('admin-token');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('requests the bare endpoint when no filters are set', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, []));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchAuditLog();
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/audit');
+  });
+
+  it('passes the actor filter and limit as query parameters', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, []));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchAuditLog({ actor: 'ops team', limit: 25 });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/audit?actor=ops+team&limit=25');
+  });
+
+  it('rejects loudly when the trail cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(500, { error: 'boom' })));
+
+    await expect(fetchAuditLog()).rejects.toThrow('Failed to fetch the audit trail');
   });
 });
 

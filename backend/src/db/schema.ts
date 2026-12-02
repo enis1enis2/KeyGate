@@ -164,4 +164,20 @@ CREATE TABLE IF NOT EXISTS chat_history (
 CREATE INDEX IF NOT EXISTS idx_chat_history_pool_created ON chat_history(pool_name, created_at);
 CREATE INDEX IF NOT EXISTS idx_chat_history_created ON chat_history(created_at);
 CREATE INDEX IF NOT EXISTS idx_chat_history_trace_id ON chat_history(trace_id);
+
+-- Management-plane audit trail: one row per mutating /api/* request, including the ones the
+-- admin guard rejected (actor 'unauthenticated'). Append-only; request bodies are never stored
+-- because they carry upstream API keys and provider secrets.
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  client_ip TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_created ON admin_audit(actor, created_at);
 `;

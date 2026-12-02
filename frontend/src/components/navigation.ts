@@ -8,6 +8,7 @@ import {
   MessageSquare,
   History,
   FileText,
+  ScrollText,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -56,6 +57,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { id: 'history', label: 'History', icon: History },
       { id: 'logs', label: 'Request Logs', icon: FileText },
+      { id: 'audit', label: 'Audit Trail', icon: ScrollText },
     ],
   },
 ];

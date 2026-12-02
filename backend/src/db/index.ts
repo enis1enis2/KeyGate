@@ -13,7 +13,8 @@ import type {
   RequestLogRecord,
   ModelPricingRecord,
   StickyRouteRecord,
-  ChatHistoryRecord
+  ChatHistoryRecord,
+  AdminAuditRecord
 } from '../types/index.js';
 
 interface ProviderRow {
@@ -666,6 +667,45 @@ export const ChatHistoryRepo = {
   purgeOlderThan(retentionDays: number): number {
     const db = getDb();
     return db.prepare(`DELETE FROM chat_history WHERE created_at < datetime('now', '-' || ? || ' days')`).run(retentionDays).changes;
+  }
+};
+
+// ----------------- ADMIN AUDIT REPOSITORY -----------------
+// Append-only by design: entries are never updated or deleted by the application. Request bodies
+// are deliberately not stored — an admin mutation can carry an upstream API key.
+export const AdminAuditRepo = {
+  record(entry: {
+    actor: string;
+    method: string;
+    path: string;
+    statusCode: number;
+    clientIp?: string;
+  }): void {
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO admin_audit (id, actor, method, path, status_code, client_ip, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.randomUUID(),
+      entry.actor,
+      entry.method,
+      entry.path,
+      entry.statusCode,
+      entry.clientIp ?? null,
+      new Date().toISOString()
+    );
+  },
+
+  getRecent(limit: number = 100, actor?: string): AdminAuditRecord[] {
+    const db = getDb();
+    if (actor) {
+      return db
+        .prepare(`SELECT * FROM admin_audit WHERE actor = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(actor, limit) as AdminAuditRecord[];
+    }
+    return db
+      .prepare(`SELECT * FROM admin_audit ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(limit) as AdminAuditRecord[];
   }
 };
 

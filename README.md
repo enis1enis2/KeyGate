@@ -131,7 +131,8 @@ The full list, with comments, is in [`.env.example`](.env.example). The settings
 | :--- | :--- | :--- |
 | `KEYGATE_MASTER_KEY` | *required in production* | AES-256-GCM key for upstream keys at rest (min 16 chars) |
 | `KEYGATE_MASTER_KEY_PREVIOUS` | — | Comma-separated retired keys, accepted for decryption only during rotation |
-| `KEYGATE_ADMIN_TOKEN` | *required in production* | Bearer token for `/api/*` and `/metrics` |
+| `KEYGATE_ADMIN_TOKEN` | *required in production* | Bearer token for `/api/*` and `/metrics` (recorded in the audit trail as `owner`) |
+| `KEYGATE_ADMIN_TOKENS` | — | Optional named admin tokens (`name:token`, comma-separated) so the audit trail can name the actor |
 | `KEYGATE_REQUIRE_AUTH` | `true` | Gateway bearer checks on `/v1/*` (cannot be disabled in production) |
 | `KEYGATE_DB_PATH` | `./data/keygate.sqlite` | SQLite database location |
 | `TRUST_PROXY` | `false` | `true` or comma-separated proxy addresses/CIDRs, for correct client IPs behind a proxy |
@@ -187,6 +188,13 @@ All `/api/*` routes and `/metrics` require `Authorization: Bearer <KEYGATE_ADMIN
 keeps the token in `sessionStorage` and discards it when the tab closes. The contract is generated
 from the route schemas and served as OpenAPI 3.1 at `GET /api/openapi.json`.
 
+Every mutating `/api/*` request (POST, PUT, PATCH, DELETE) is written to an append-only audit trail
+with the admin identity that made it — the name from `KEYGATE_ADMIN_TOKENS`, or `owner` for the
+legacy single token — plus the normalized path, the status the caller received, and the client IP.
+Rejected attempts are recorded as `unauthenticated`. Reads are not recorded and request bodies are
+never stored, because they can carry upstream API keys. The console shows it under **Observe →
+Audit Trail**.
+
 | Endpoint | Methods | Description |
 | :--- | :--- | :--- |
 | `/api/providers` | `GET`, `POST` | List and save declarative provider specs |
@@ -197,6 +205,7 @@ from the route schemas and served as OpenAPI 3.1 at `GET /api/openapi.json`.
 | `/api/pricing` | `GET`, `POST`, `DELETE` | `model_pricing` rows (USD per million tokens) |
 | `/api/gateway-keys` | `GET`, `POST`, `DELETE` | Issue and revoke client bearer tokens with rpm/tpm limits and pool scope |
 | `/api/logs` | `GET` | Filterable request traces with status, provider, model, endpoint and cost |
+| `/api/audit` | `GET` | Append-only admin audit trail: actor, method, path, status, client IP |
 | `/api/dashboard/stats` | `GET` | KPIs, spend today, per-pool usage and over-budget keys |
 
 ## Provider specs
