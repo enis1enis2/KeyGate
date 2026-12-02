@@ -116,6 +116,34 @@ function parseCsv(name: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+export type EgressPolicyName = 'any' | 'no-private' | 'allowlist';
+
+export interface EgressPolicyConfig {
+  policy: EgressPolicyName;
+  allowlist: string[];
+}
+
+const EGRESS_POLICIES: readonly EgressPolicyName[] = ['any', 'no-private', 'allowlist'];
+
+// DECISION: Outbound fetches are unrestricted by default. Local providers on localhost/LAN
+// are a supported deployment, so a typo in an operator's env must be a boot failure rather
+// than a silent narrowing or widening of egress.
+function parseEgressPolicy(): EgressPolicyName {
+  const raw = (process.env.KEYGATE_EGRESS_POLICY ?? 'any').trim().toLowerCase();
+  if ((EGRESS_POLICIES as readonly string[]).includes(raw)) return raw as EgressPolicyName;
+  throw new Error(
+    `[KeyGate] Unknown KEYGATE_EGRESS_POLICY "${raw}". Use one of: ${EGRESS_POLICIES.join(', ')}.`
+  );
+}
+
+const egressPolicy = parseEgressPolicy();
+const egressAllowlist = parseCsv('KEYGATE_EGRESS_ALLOWLIST');
+if (egressPolicy === 'allowlist' && egressAllowlist.length === 0) {
+  throw new Error(
+    '[KeyGate] KEYGATE_EGRESS_POLICY=allowlist requires KEYGATE_EGRESS_ALLOWLIST to name at least one host.'
+  );
+}
+
 // Fastify accepts `true` (trust every hop) or a list of proxy CIDRs/addresses.
 // Trusting every hop is only safe when KeyGate is the only ingress on the host.
 function parseTrustProxy(): boolean | string | string[] {
@@ -151,6 +179,7 @@ export const CONFIG = {
   // Empty list means "same-origin only": no CORS headers are emitted.
   corsOrigins: parseCsv('CORS_ORIGINS'),
   trustProxy: parseTrustProxy(),
+  egress: { policy: egressPolicy, allowlist: egressAllowlist } satisfies EgressPolicyConfig,
   logLevel: process.env.LOG_LEVEL || 'info',
   metricsRetentionDays: parsePositiveInt('METRICS_RETENTION_DAYS', 30),
   // DECISION: Chat prompt/response history is opt-out because it may contain private data.

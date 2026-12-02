@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import yaml from 'yaml';
+import { assertEgressAllowed } from './egress.js';
 import type { ProviderAuth, ProviderSpec } from '../types/index.js';
 
 // Shared presets for the Quick-Add wizard. Each preset carries the defaults the admin SPA
@@ -277,6 +278,9 @@ export function validatedProbeUrl(raw: string): URL {
   if (BLOCKED_PROBE_HOSTS.has(url.hostname.toLowerCase())) {
     throw new Error('cloud metadata endpoints are not supported');
   }
+  // The probe is an admin-supplied target, but it is still outbound egress and must obey
+  // KEYGATE_EGRESS_POLICY like every other provider fetch.
+  assertEgressAllowed(url);
   return url;
 }
 

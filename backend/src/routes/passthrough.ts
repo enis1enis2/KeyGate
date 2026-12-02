@@ -15,6 +15,7 @@ import {
   readMultipart,
   serializeMultipart,
 } from '../engine/proxy.js';
+import { assertEgressAllowed } from '../engine/egress.js';
 import { RequestLogRepo } from '../db/index.js';
 import { errorMessage } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
@@ -206,6 +207,19 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
           type: 'invalid_request_error',
           param: null,
           code: 'invalid_path',
+        },
+      });
+    }
+
+    try {
+      assertEgressAllowed(upstreamUrl);
+    } catch (err) {
+      return reply.status(403).send({
+        error: {
+          message: `Provider '${provider}' is blocked by the deployment egress policy: ${errorMessage(err)}`,
+          type: 'invalid_request_error',
+          param: null,
+          code: 'egress_blocked',
         },
       });
     }
