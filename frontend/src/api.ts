@@ -279,6 +279,36 @@ export async function revokeGatewayKey(id: string): Promise<boolean> {
   return data.success;
 }
 
+export async function rotateGatewayKey(
+  id: string,
+  expiresInDays?: number
+): Promise<{ token: string; id: string; name: string; expires_at: number | null }> {
+  const res = await apiFetch(`/api/gateway-keys/${id}/rotate`, {
+    method: 'POST',
+    ...(expiresInDays === undefined ? {} : jsonBody({ expires_in_days: expiresInDays })),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to rotate token' }));
+    throw new Error(err.error || 'Failed to rotate token');
+  }
+  return res.json();
+}
+
+export async function setGatewayKeyExpiry(
+  id: string,
+  expiresInDays: number
+): Promise<{ success: boolean; expires_at: number | null }> {
+  const res = await apiFetch(`/api/gateway-keys/${id}/expiry`, {
+    method: 'POST',
+    ...jsonBody({ expires_in_days: expiresInDays }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to set expiry' }));
+    throw new Error(err.error || 'Failed to set expiry');
+  }
+  return res.json();
+}
+
 export async function deleteGatewayKey(id: string): Promise<boolean> {
   const res = await apiFetch(`/api/gateway-keys/${id}`, { method: 'DELETE' });
   const data = await res.json();

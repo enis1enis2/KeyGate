@@ -14,7 +14,8 @@ import type {
   ModelPricingRecord,
   StickyRouteRecord,
   ChatHistoryRecord,
-  AdminAuditRecord
+  AdminAuditRecord,
+  AdminTokenRecord
 } from '../types/index.js';
 
 interface ProviderRow {
@@ -351,6 +352,34 @@ export const GatewayKeyRepo = {
     return (row as GatewayKeyRecord) || null;
   },
 
+  getById(id: string): GatewayKeyRecord | null {
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM gateway_keys WHERE id = ?`).get(id);
+    return (row as GatewayKeyRecord) || null;
+  },
+
+  // Rotation replaces the hash in place so scopes, limits and history stay attached to the key.
+  rotate(
+    id: string,
+    token: { token_hash: string; token_prefix: string; token_suffix: string; expires_at: number | null }
+  ): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE gateway_keys
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      WHERE id = ? AND is_active = 1
+    `).run(token.token_hash, token.token_prefix, token.token_suffix, token.expires_at, id);
+    return res.changes > 0;
+  },
+
+  setExpiry(id: string, expiresAt: number | null): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE gateway_keys SET expires_at = ?, updated_at = datetime('now') WHERE id = ? AND is_active = 1
+    `).run(expiresAt, id);
+    return res.changes > 0;
+  },
+
   revoke(id: string): boolean {
     const db = getDb();
     const res = db.prepare(`UPDATE gateway_keys SET is_active = 0, updated_at = datetime('now') WHERE id = ?`).run(id);
@@ -362,6 +391,87 @@ export const GatewayKeyRepo = {
     const res = db.prepare(`DELETE FROM gateway_keys WHERE id = ?`).run(id);
     return res.changes > 0;
   }
+};
+
+// ----------------- ADMIN TOKEN REPOSITORY -----------------
+export const AdminTokenRepo = {
+  // Seeds an env identity once. DO NOTHING on conflict so a revoked token stays revoked across
+  // restarts; changing the env value creates a new hash and therefore a new row.
+  seedIfMissing(entry: {
+    actor: string;
+    token_hash: string;
+    token_prefix: string;
+    token_suffix: string;
+    expires_at: number | null;
+  }): void {
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO admin_tokens (id, actor, token_hash, token_prefix, token_suffix, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(token_hash) DO NOTHING
+    `).run(crypto.randomUUID(), entry.actor, entry.token_hash, entry.token_prefix, entry.token_suffix, entry.expires_at);
+  },
+
+  create(entry: {
+    id: string;
+    actor: string;
+    token_hash: string;
+    token_prefix: string;
+    token_suffix: string;
+    expires_at: number | null;
+  }): void {
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO admin_tokens (id, actor, token_hash, token_prefix, token_suffix, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(entry.id, entry.actor, entry.token_hash, entry.token_prefix, entry.token_suffix, entry.expires_at);
+  },
+
+  getAll(): AdminTokenRecord[] {
+    const db = getDb();
+    return db.prepare(`SELECT * FROM admin_tokens ORDER BY created_at DESC`).all() as AdminTokenRecord[];
+  },
+
+  getById(id: string): AdminTokenRecord | null {
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM admin_tokens WHERE id = ?`).get(id);
+    return (row as AdminTokenRecord) || null;
+  },
+
+  getByHash(hash: string): AdminTokenRecord | null {
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM admin_tokens WHERE token_hash = ? AND is_active = 1`).get(hash);
+    return (row as AdminTokenRecord) || null;
+  },
+
+  rotate(
+    id: string,
+    token: { token_hash: string; token_prefix: string; token_suffix: string; expires_at: number | null }
+  ): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE admin_tokens
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      WHERE id = ? AND is_active = 1
+    `).run(token.token_hash, token.token_prefix, token.token_suffix, token.expires_at, id);
+    return res.changes > 0;
+  },
+
+  setExpiry(id: string, expiresAt: number | null): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE admin_tokens SET expires_at = ?, updated_at = datetime('now') WHERE id = ? AND is_active = 1
+    `).run(expiresAt, id);
+    return res.changes > 0;
+  },
+
+  revoke(id: string): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE admin_tokens SET is_active = 0, updated_at = datetime('now') WHERE id = ?
+    `).run(id);
+    return res.changes > 0;
+  },
 };
 
 // ----------------- REQUEST LOGS REPOSITORY -----------------

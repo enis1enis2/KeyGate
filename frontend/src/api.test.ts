@@ -12,6 +12,8 @@ import {
   fetchProviders,
   fetchStats,
   getAdminToken,
+  rotateGatewayKey,
+  setGatewayKeyExpiry,
   saveProvider,
   setAdminToken,
   subscribeToUnauthorized,
@@ -36,6 +38,64 @@ describe('admin token storage', () => {
     clearAdminToken();
 
     expect(getAdminToken()).toBe('');
+  });
+});
+
+describe('gateway key lifecycle', () => {
+  beforeEach(() => {
+    setAdminToken('admin-token');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('rotates a key and returns the one-time token', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(200, { token: 'kg-live-new', id: 'k1', name: 'Prod', expires_at: null })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await rotateGatewayKey('k1', 7);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/gateway-keys/k1/rotate');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 7 });
+    expect(res.token).toBe('kg-live-new');
+  });
+
+  it('omits the body when rotation uses the server default lifetime', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { token: 'kg-live-new' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await rotateGatewayKey('k1');
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.body).toBeUndefined();
+  });
+
+  it('surfaces a rotation failure from the server', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(403, { error: 'Token lifecycle is disabled.' })));
+
+    await expect(rotateGatewayKey('k1')).rejects.toThrow('Token lifecycle is disabled.');
+  });
+
+  it('sets and clears expiry in days', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { success: true, expires_at: null }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await setGatewayKeyExpiry('k1', 0);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/gateway-keys/k1/expiry');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 0 });
+  });
+
+  it('surfaces an expiry failure from the server', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(404, { error: 'Gateway key not found.' })));
+
+    await expect(setGatewayKeyExpiry('k1', 30)).rejects.toThrow('Gateway key not found.');
   });
 });
 

@@ -319,6 +319,27 @@ class KeyGateClient:
             "POST", f"/api/gateway-keys/{key_id}/revoke", admin=True
         )
 
+    async def async_rotate_gateway_key(
+        self, key_id: str, expires_in_days: int | None = None
+    ) -> dict[str, Any]:
+        payload = {} if expires_in_days is None else {"expires_in_days": expires_in_days}
+        return await self._request(
+            "POST",
+            f"/api/gateway-keys/{key_id}/rotate",
+            admin=True,
+            json_body=payload,
+        )
+
+    async def async_set_gateway_key_expiry(
+        self, key_id: str, expires_in_days: int
+    ) -> dict[str, Any]:
+        return await self._request(
+            "POST",
+            f"/api/gateway-keys/{key_id}/expiry",
+            admin=True,
+            json_body={"expires_in_days": expires_in_days},
+        )
+
     async def async_delete_gateway_key(self, key_id: str) -> dict[str, Any]:
         return await self._request("DELETE", f"/api/gateway-keys/{key_id}", admin=True)
 

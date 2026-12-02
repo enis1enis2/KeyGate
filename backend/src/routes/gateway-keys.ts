@@ -1,8 +1,24 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import crypto from 'crypto';
+import { CONFIG } from '../config.js';
 import { GatewayKeyRepo } from '../db/index.js';
 import { generateGatewayToken } from '../crypto.js';
 import { idParams, nonNegativeInteger, trimmedString } from './schemas.js';
+
+const MAX_TTL_DAYS = 36_500;
+
+function disabled(reply: FastifyReply): FastifyReply | null {
+  if (CONFIG.tokenLifecycle.enabled) return null;
+  return reply.status(403).send({
+    error:
+      'Token lifecycle is disabled. Set KEYGATE_TOKEN_LIFECYCLE_ENABLED=true to enable rotation, expiry and revocation.',
+  });
+}
+
+function expiresAtFromDays(days: number | undefined): number | null {
+  const value = days === undefined ? CONFIG.tokenLifecycle.defaultTtlDays : days;
+  return value > 0 ? Date.now() + value * 86_400_000 : null;
+}
 
 export const gatewayKeysRoutes: FastifyPluginAsync = async (fastify) => {
   // List all gateway keys
@@ -56,7 +72,13 @@ export const gatewayKeysRoutes: FastifyPluginAsync = async (fastify) => {
 
     const { rawToken, tokenHash, tokenPrefix, tokenSuffix } = generateGatewayToken('kg-live');
     const id = crypto.randomUUID();
-    const expiresAt = body.expires_in_days ? Date.now() + body.expires_in_days * 86400000 : null;
+    const expiresInDays =
+      body.expires_in_days !== undefined
+        ? body.expires_in_days
+        : CONFIG.tokenLifecycle.enabled
+          ? CONFIG.tokenLifecycle.defaultTtlDays
+          : 0;
+    const expiresAt = expiresInDays > 0 ? Date.now() + expiresInDays * 86_400_000 : null;
 
     GatewayKeyRepo.create({
       id,
@@ -78,6 +100,77 @@ export const gatewayKeysRoutes: FastifyPluginAsync = async (fastify) => {
       token: rawToken,
       masked_token: `${tokenPrefix}...${tokenSuffix}`,
     });
+  });
+
+  // Rotate the bearer token in place. The old token stops working immediately; scopes, limits and
+  // usage history stay on the same key id.
+  fastify.post('/api/gateway-keys/:id/rotate', {
+    schema: {
+      params: idParams,
+      body: {
+        type: 'object',
+        properties: {
+          expires_in_days: { type: 'integer', minimum: 0, maximum: MAX_TTL_DAYS },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const blocked = disabled(reply);
+    if (blocked) return blocked;
+
+    const { id } = request.params as { id: string };
+    const existing = GatewayKeyRepo.getById(id);
+    if (!existing || !existing.is_active) {
+      return reply.status(404).send({ error: 'Gateway key not found or already revoked.' });
+    }
+
+    const body = (request.body ?? {}) as { expires_in_days?: number };
+    const { rawToken, tokenHash, tokenPrefix, tokenSuffix } = generateGatewayToken('kg-live');
+    const expiresAt = expiresAtFromDays(body.expires_in_days);
+    const rotated = GatewayKeyRepo.rotate(id, {
+      token_hash: tokenHash,
+      token_prefix: tokenPrefix,
+      token_suffix: tokenSuffix,
+      expires_at: expiresAt,
+    });
+    if (!rotated) {
+      return reply.status(404).send({ error: 'Gateway key not found or already revoked.' });
+    }
+
+    return reply.send({
+      success: true,
+      id,
+      name: existing.name,
+      token: rawToken,
+      masked_token: `${tokenPrefix}...${tokenSuffix}`,
+      expires_at: expiresAt,
+    });
+  });
+
+  // Set or clear expiry on an existing key. 0 means "never expires".
+  fastify.post('/api/gateway-keys/:id/expiry', {
+    schema: {
+      params: idParams,
+      body: {
+        type: 'object',
+        required: ['expires_in_days'],
+        properties: {
+          expires_in_days: { type: 'integer', minimum: 0, maximum: MAX_TTL_DAYS },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const blocked = disabled(reply);
+    if (blocked) return blocked;
+
+    const { id } = request.params as { id: string };
+    const body = request.body as { expires_in_days: number };
+    const expiresAt = body.expires_in_days > 0 ? Date.now() + body.expires_in_days * 86_400_000 : null;
+    const updated = GatewayKeyRepo.setExpiry(id, expiresAt);
+    if (!updated) {
+      return reply.status(404).send({ error: 'Gateway key not found or already revoked.' });
+    }
+    return reply.send({ success: true, id, expires_at: expiresAt });
   });
 
   // Revoke key

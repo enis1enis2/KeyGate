@@ -102,6 +102,10 @@ const ADMIN_ACTOR_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 /** The identity the legacy single KEYGATE_ADMIN_TOKEN is recorded as. */
 export const DEFAULT_ADMIN_ACTOR = 'owner';
 
+export function isValidAdminActorName(name: string): boolean {
+  return ADMIN_ACTOR_PATTERN.test(name);
+}
+
 // DECISION: A single shared admin token cannot answer "who changed this" after an incident, but
 // per-person credentials must not break the deployments that already run with one token. So
 // KEYGATE_ADMIN_TOKEN stays and is recorded as `owner`, while KEYGATE_ADMIN_TOKENS adds named
@@ -156,6 +160,11 @@ function parsePositiveInt(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseNonNegativeInt(name: string, fallback: number): number {
+  const parsed = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
 function parseNumber(name: string, fallback: number): number {
   const parsed = Number.parseFloat(process.env[name] ?? '');
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -180,6 +189,13 @@ export type EgressPolicyName = 'any' | 'no-private' | 'allowlist';
 export interface EgressPolicyConfig {
   policy: EgressPolicyName;
   allowlist: string[];
+}
+
+export interface TokenLifecycleConfig {
+  /** Opt-in: when false, admin tokens stay purely env-backed and the new endpoints are disabled. */
+  enabled: boolean;
+  /** Default lifetime for newly issued or rotated tokens when the feature is enabled. */
+  defaultTtlDays: number;
 }
 
 const EGRESS_POLICIES: readonly EgressPolicyName[] = ['any', 'no-private', 'allowlist'];
@@ -240,6 +256,10 @@ export const CONFIG = {
   corsOrigins: parseCsv('CORS_ORIGINS'),
   trustProxy: parseTrustProxy(),
   egress: { policy: egressPolicy, allowlist: egressAllowlist } satisfies EgressPolicyConfig,
+  tokenLifecycle: {
+    enabled: parseBool('KEYGATE_TOKEN_LIFECYCLE_ENABLED', false),
+    defaultTtlDays: parseNonNegativeInt('KEYGATE_TOKEN_TTL_DAYS', 30),
+  } satisfies TokenLifecycleConfig,
   logLevel: process.env.LOG_LEVEL || 'info',
   metricsRetentionDays: parsePositiveInt('METRICS_RETENTION_DAYS', 30),
   // DECISION: Chat prompt/response history is opt-out because it may contain private data.

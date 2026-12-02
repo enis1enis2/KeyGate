@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { CONFIG } from './config.js';
-import { GatewayKeyRepo, ModelAliasRepo } from './db/index.js';
+import { AdminTokenRepo, GatewayKeyRepo, ModelAliasRepo } from './db/index.js';
 import { hashToken } from './crypto.js';
 import { GatewayQuota, type QuotaDenialReason } from './engine/gateway-quota.js';
 import { quotaRejections, authRejections } from './metrics.js';
@@ -228,6 +228,27 @@ export function sendAuthError(reply: FastifyReply, auth: AuthResult): FastifyRep
     });
 }
 
+let adminTokensSeeded = false;
+
+// With the lifecycle feature on, env identities become database rows once so they can be listed,
+// rotated, expired and revoked. INSERT ... DO NOTHING keeps a revoked env token revoked after a
+// restart; changing the env value produces a new hash and therefore a new row.
+function seedAdminTokens(): void {
+  if (adminTokensSeeded || !CONFIG.tokenLifecycle.enabled) return;
+  const ttlMs = CONFIG.tokenLifecycle.defaultTtlDays * 86_400_000;
+  const expiresAt = ttlMs > 0 ? Date.now() + ttlMs : null;
+  for (const identity of CONFIG.adminIdentities) {
+    AdminTokenRepo.seedIfMissing({
+      actor: identity.name,
+      token_hash: hashToken(identity.token),
+      token_prefix: identity.token.slice(0, 8),
+      token_suffix: identity.token.slice(-4),
+      expires_at: expiresAt,
+    });
+  }
+  adminTokensSeeded = true;
+}
+
 // DECISION: The management API is a separate trust boundary from the /v1 data plane.
 // Gateway keys are handed to downstream clients, so they must never be able to manage
 // providers, upstream keys or issue further gateway keys.
@@ -239,6 +260,25 @@ export function authenticateAdmin(request: FastifyRequest): AuthResult {
       denial: 'missing_token',
       error: 'Missing Authorization header. Expected: Bearer <KEYGATE_ADMIN_TOKEN>',
     };
+  }
+
+  // Opt-in lifecycle: the DB is the source of truth, so a revoked or expired admin token can no
+  // longer authenticate even though it is still present in the process environment.
+  if (CONFIG.tokenLifecycle.enabled) {
+    try {
+      seedAdminTokens();
+      const record = AdminTokenRepo.getByHash(hashToken(rawToken));
+      if (!record) {
+        return denialResult('invalid_token', 'Invalid or revoked admin token.');
+      }
+      if (record.expires_at && Date.now() > record.expires_at) {
+        return denialResult('expired_token', 'Admin token has expired.');
+      }
+      request.adminActor = record.actor;
+      return { authenticated: true, actor: record.actor };
+    } catch {
+      return denialResult('invalid_token', 'Admin token store unavailable.');
+    }
   }
 
   // DECISION: Compare against every configured identity and pick the match afterwards, so the
