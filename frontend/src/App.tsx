@@ -11,6 +11,7 @@ import { GatewayKeysTab } from './components/GatewayKeysTab';
 import { PlaygroundTab } from './components/PlaygroundTab';
 import { HistoryTab } from './components/HistoryTab';
 import { LogsTab } from './components/LogsTab';
+import { AuditTrailTab } from './components/AuditTrailTab';
 
 import { 
   fetchStats, 
@@ -290,6 +291,8 @@ export function App() {
                 )}
 
                 {activeTab === 'logs' && <LogsTab providers={providers} />}
+
+                {activeTab === 'audit' && <AuditTrailTab />}
               </>
             )}
           </div>

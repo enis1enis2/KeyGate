@@ -201,6 +201,18 @@ export interface RequestLog {
   pool_name: string | null;
 }
 
+// One management-plane mutation as recorded by the backend audit trail. Request bodies are never
+// stored, so there is nothing here beyond who did what, to which path, and what came back.
+export interface AdminAuditEntry {
+  id: string;
+  actor: string;
+  method: string;
+  path: string;
+  status_code: number;
+  client_ip: string | null;
+  created_at: string;
+}
+
 export interface ProviderTestResult {
   success: boolean;
   statusCode?: number;
