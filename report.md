@@ -1257,7 +1257,7 @@ R-1 was found.
 | Backend tests | 82 | **143 passed** (16 files), coverage 65.63 / 56.11 / 70.97 / 67.12 |
 | Frontend tests | 0 | **26 passed** (5 files), coverage 11.51 / 9.41 / 10.92 / 11.49 |
 | `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
-| Dependabot open (GitHub) | 29 open | **1 open → fixed in this change** (`minimatch`, #31) |
+| Dependabot open (GitHub) | 29 open | **3 open → all patched in this change** (#31, #32, #33) |
 | Code scanning open | 404 (never ran) | **0 open** (CodeQL on every push + weekly) |
 | Secret scanning open | 0 | **0** |
 | Committed build artifacts | none | **5 committed `.pyc` files → untracked in this change** |
@@ -1287,12 +1287,20 @@ else is dropped before `applyAuth` adds the provider credential server-side.
 mock upstream never sees them while `openai-beta`/`accept` still arrive, and asserts `Set-Cookie` and
 an unlisted upstream header never reach the client.
 
-#### R-2 — MEDIUM — Open Dependabot alert #31 (`minimatch` memory exhaustion)
+#### R-2 — MEDIUM — Open Dependabot alerts #31, #32 and #33 (`minimatch`, `glob`)
 
-`minimatch` 11.0.3–11.0.7 (via `@fastify/static` → `glob`) retained large pattern expansions and could
-exhaust memory. `overrides.minimatch` is now `^11.0.10` and `overrides.glob` `^14.0.7`; both
-workspaces report **0 vulnerabilities** and the patched versions resolve in the tree
-(`minimatch@11.0.10`, `glob@14.0.7`). GitHub re-evaluates the alert on the next dependency-graph scan.
+Three alerts were open on the default branch at re-audit time, all reachable through
+`@fastify/static` → `glob` → `minimatch`:
+
+| Alert | Package | Severity | Vulnerable range | Patched in this change |
+| :--- | :--- | :--- | :--- | :--- |
+| #31 | `minimatch` | medium | `>= 11.0.3 <= 11.0.7` (global pattern cache → memory exhaustion) | `11.0.10` |
+| #32 | `glob` | medium | `>= 13.0.5 <= 14.0.5` (`ignore` patterns lack the `braceExpandMax` limit) | `14.0.7` |
+| #33 | `minimatch` | high | `>= 11.0.0 <= 11.0.6` (quadratic compile time on long wildcard patterns) | `11.0.10` |
+
+`overrides.minimatch` is now `^11.0.10` and `overrides.glob` `^14.0.7`; the lockfile resolves
+`minimatch@11.0.10` and `glob@14.0.7`, outside all three ranges, and both workspaces report
+**0 vulnerabilities**. GitHub re-evaluates the alerts on its next dependency-graph scan.
 
 #### R-3 — MEDIUM — `?demo` turned the production console into the mock console
 
