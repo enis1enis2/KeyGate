@@ -134,3 +134,109 @@ export function enforceEgress(rawUrl: string | URL, policy: EgressPolicyConfig):
 export function assertEgressAllowed(rawUrl: string | URL): void {
   enforceEgress(rawUrl, CONFIG.egress);
 }
+
+const MAX_REDIRECTS = 5;
+
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+// Browsers (and the Fetch spec) turn 301/302 POSTs and every 303 into a bodyless GET; 307/308
+// preserve the method and body, which is what makes them replayable only for buffered bodies.
+function redirectMethod(status: number, method: string): { method: string; dropBody: boolean } {
+  if (status === 303 || ((status === 301 || status === 302) && method !== 'GET' && method !== 'HEAD')) {
+    return { method: 'GET', dropBody: true };
+  }
+  return { method, dropBody: false };
+}
+
+/**
+ * Fetch that enforces the egress policy on every redirect hop. With `no-private`/`allowlist`
+ * the built-in redirect follower is bypassed: each `Location` is validated before any request
+ * is made to it, so an upstream 3xx cannot reach loopback, private or metadata addresses.
+ * The default `any` policy keeps the previous behavior (native redirect following) because
+ * every target is permitted by definition.
+ */
+export async function fetchWithEgress(
+  rawUrl: string | URL,
+  init: RequestInit = {},
+  policy: EgressPolicyConfig = CONFIG.egress
+): Promise<Response> {
+  const initial = typeof rawUrl === 'string' ? rawUrl : rawUrl.toString();
+  enforceEgress(initial, policy);
+  if (policy.policy === 'any') {
+    return fetch(initial, init);
+  }
+
+  let url = new URL(initial);
+  let method = (init.method ?? 'GET').toUpperCase();
+  let body = init.body;
+  const headers = new Headers(init.headers);
+
+  for (let redirects = 0; ; redirects += 1) {
+    const response = await fetch(url, {
+      ...init,
+      method,
+      body,
+      headers,
+      // Manual mode exposes the 3xx and its Location header instead of silently contacting
+      // the next hop, which is the whole point of validating the target first.
+      redirect: 'manual',
+    });
+
+    if (!isRedirectStatus(response.status)) return response;
+
+    const location = response.headers.get('location');
+    if (!location) return response;
+
+    if (redirects >= MAX_REDIRECTS) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`egress policy refuses more than ${MAX_REDIRECTS} redirects from '${url.hostname}'`);
+    }
+
+    let target: URL;
+    try {
+      target = new URL(location, url);
+    } catch {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`egress policy refuses an invalid redirect target from '${url.hostname}'`);
+    }
+
+    // Release the redirect's body before validating the target. If the Location is refused,
+    // the throw below must not leave an unread body or its socket behind.
+    await response.body?.cancel().catch(() => undefined);
+
+    // Validate before any request is made to the redirect target.
+    enforceEgress(target, policy);
+
+    const next = redirectMethod(response.status, method);
+    if (next.dropBody) {
+      // The method changed to GET and the body is gone, so its framing and description
+      // headers must go too: a leftover content-length or content-type describes a body
+      // this request no longer has and some servers reject the mismatch.
+      body = undefined;
+      for (const header of [
+        'content-length',
+        'content-type',
+        'content-encoding',
+        'content-language',
+        'content-location',
+        'transfer-encoding',
+        'expect',
+      ]) {
+        headers.delete(header);
+      }
+    }
+    method = next.method;
+
+    // Provider keys are scoped to the provider origin; a cross-origin redirect is not a
+    // reason to hand them to an unrelated host (even one the policy permits).
+    if (target.origin !== url.origin) {
+      for (const header of ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-goog-api-key']) {
+        headers.delete(header);
+      }
+    }
+
+    url = target;
+  }
+}

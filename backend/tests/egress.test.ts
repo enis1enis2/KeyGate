@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { enforceEgress } from '../src/engine/egress.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { enforceEgress, fetchWithEgress } from '../src/engine/egress.js';
 import type { EgressPolicyConfig } from '../src/config.js';
 
 const NO_PRIVATE: EgressPolicyConfig = { policy: 'no-private', allowlist: [] };
@@ -122,5 +122,120 @@ describe('egress policy', () => {
   it('matches the implicit port for allowlist entries', () => {
     expect(allowed('https://api.openai.com/v1', ALLOWLIST('api.openai.com:443'))).toBe(true);
     expect(allowed('http://api.openai.com/v1', ALLOWLIST('api.openai.com:443'))).toBe(false);
+  });
+});
+
+describe('egress policy on redirects', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('refuses a redirect to a metadata host under no-private before contacting it', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data' } })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      fetchWithEgress('https://api.example.com/v1/chat/completions', { method: 'POST', body: '{}' }, NO_PRIVATE)
+    ).rejects.toThrow(/refuses '169\.254\.169\.254'/);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' });
+  });
+
+  it('cancels the redirect body before refusing the Location', async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('unread body'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(body, {
+        status: 302,
+        headers: { location: 'http://169.254.169.254/latest/meta-data' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(fetchWithEgress('https://api.example.com/v1', {}, NO_PRIVATE)).rejects.toThrow(
+      /refuses '169\.254\.169\.254'/
+    );
+
+    expect(cancelled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a redirect to a loopback host under no-private', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(null, { status: 307, headers: { location: 'http://127.0.0.1:8080/v1' } })
+      )
+    );
+
+    await expect(fetchWithEgress('https://api.example.com/v1', {}, NO_PRIVATE)).rejects.toThrow(
+      /refuses '127\.0\.0\.1'/
+    );
+  });
+
+  it('follows a redirect only when every hop is permitted by the allowlist', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('unused', { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/file' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchWithEgress(
+      'https://api.example.com/v1',
+      {},
+      ALLOWLIST('api.example.com', 'cdn.example.com')
+    );
+    await expect(res.text()).resolves.toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://cdn.example.com/file');
+  });
+
+  it('drops the body and its headers when a POST is redirected with 302', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/v1/chat' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchWithEgress(
+      'https://api.example.com/v1/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({ model: 'x' }),
+        headers: {
+          'content-type': 'application/json',
+          'content-length': '16',
+          'content-encoding': 'identity',
+          authorization: 'Bearer secret',
+        },
+      },
+      ALLOWLIST('api.example.com', 'cdn.example.com')
+    );
+    await expect(res.text()).resolves.toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const followUp = fetchMock.mock.calls[1]?.[1];
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://cdn.example.com/v1/chat');
+    expect(followUp?.method).toBe('GET');
+    expect(followUp?.body).toBeUndefined();
+    const headers = new Headers(followUp?.headers);
+    expect(headers.get('content-type')).toBeNull();
+    expect(headers.get('content-length')).toBeNull();
+    expect(headers.get('content-encoding')).toBeNull();
+    expect(headers.get('authorization')).toBeNull(); // cross-origin credentials are stripped
   });
 });
