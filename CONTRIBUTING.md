@@ -20,7 +20,7 @@ conventions below.
 
 ### Prerequisites
 
-- **Node.js >= 20** (recommended: Node 22 LTS)
+- **Node.js >= 22** (recommended: Node 22 LTS)
 - **npm >= 10** (or `pnpm`/`yarn` if you prefer)
 
 ### 1. Build the frontend (outputs directly to `../backend/public`)

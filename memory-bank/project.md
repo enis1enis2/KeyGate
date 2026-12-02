@@ -27,7 +27,7 @@ rotation is a redeploy of every client.
 
 | Layer | Choice |
 | :--- | :--- |
-| Runtime | Node.js 20+ (container ships Node 26) |
+| Runtime | Node.js 22+ (container ships Node 26) |
 | Backend | Fastify 5, TypeScript, `better-sqlite3`, `zod` |
 | Frontend | React 19, Vite, Tailwind CSS 4, TypeScript |
 | Database | SQLite in WAL mode, schema created on boot |

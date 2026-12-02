@@ -12,7 +12,7 @@
   <a href="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/enis1enis2/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/enis1enis2/KeyGate" alt="Son sürüm"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/enis1enis2/KeyGate" alt="MIT lisansı"></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=node.js&logoColor=white" alt="Node.js 20 veya üzeri">
+  <img src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node.js 22 veya üzeri">
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker hazır"></a>
 </p>
 
@@ -230,7 +230,7 @@ KeyGate OpenAI protokolünü konuşur; özel temel URL kabul eden her istemci de
 
 ### Gereksinimler
 
-- Node.js 20 veya üzeri (CI 22 kullanır; konteyner imajı 26 içerir)
+- Node.js 22 veya üzeri (CI 22 ve 26 sürümlerini test eder; konteyner imajı 26 içerir)
 - npm 10 veya üzeri
 
 ```bash
