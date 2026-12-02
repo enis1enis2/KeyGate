@@ -28,10 +28,12 @@ import { aliasesRoutes } from './routes/aliases.js';
 import { pricingRoutes } from './routes/pricing.js';
 import { gatewayKeysRoutes } from './routes/gateway-keys.js';
 import { logsRoutes } from './routes/logs.js';
+import { auditRoutes } from './routes/audit.js';
 import { historyRoutes } from './routes/history.js';
 import { metricsRoutes } from './routes/metrics.js';
 import { healthRoutes } from './routes/health.js';
 import { RequestLogRepo, StickyRouteRepo, ChatHistoryRepo } from './db/index.js';
+import { recordAdminAction } from './audit.js';
 
 export async function buildServer() {
   const fastify = Fastify({
@@ -194,6 +196,13 @@ export async function buildServer() {
     }
   });
 
+  // DECISION: The audit trail is written after the response is known, so it records the status the
+  // caller actually received (an admin mutation rejected with 400 or 401 is exactly what an
+  // operator wants to see). It runs after the admin guard, which is what sets `adminActor`.
+  fastify.addHook('onResponse', async (request, reply) => {
+    recordAdminAction(request, reply.statusCode);
+  });
+
   // DECISION: Multipart bodies are parsed so pool scope can be enforced on image/audio
   // requests, then re-serialized by engine/proxy.ts; the size cap bounds gateway memory.
   await fastify.register(multipart, {
@@ -218,6 +227,7 @@ export async function buildServer() {
   await fastify.register(pricingRoutes);
   await fastify.register(gatewayKeysRoutes);
   await fastify.register(logsRoutes);
+  await fastify.register(auditRoutes);
   await fastify.register(historyRoutes);
 
   // Generated after every route is registered: fastify.swagger() reads the collected schemas.

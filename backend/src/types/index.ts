@@ -216,6 +216,17 @@ export interface GatewayKeyRecord {
   updated_at: string;
 }
 
+export interface AdminAuditRecord {
+  id: string;
+  /** Admin identity that made the request, or 'unauthenticated' when the guard rejected it. */
+  actor: string;
+  method: string;
+  path: string;
+  status_code: number;
+  client_ip: string | null;
+  created_at: string;
+}
+
 export interface RequestLogRecord {
   id: string;
   trace_id: string;

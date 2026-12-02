@@ -46,5 +46,7 @@ export function runMigrations(db: Database): void {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_api_keys_provider_id ON api_keys(provider_id);
     CREATE INDEX IF NOT EXISTS idx_chat_history_trace_id ON chat_history(trace_id);
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at);
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_created ON admin_audit(actor, created_at);
   `);
 }

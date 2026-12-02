@@ -67,6 +67,7 @@ treated with priority and are handled privately until a fix is shipped.
 - Pre-authentication body buffering checks.
 - Passthrough path confinement and pool scoping.
 - Outbound egress policy for provider fetches (`KEYGATE_EGRESS_POLICY`).
+- Admin identity (`KEYGATE_ADMIN_TOKENS`) and the append-only admin audit trail.
 - Client-supplied trace-id validation.
 - Response security headers and CSP.
 - Dependency supply-chain (npm packages, GitHub Actions).
@@ -120,6 +121,22 @@ rebinding, pair `allowlist` with an egress firewall that resolves.
 For deployments with untrusted admin accounts or an exposed `/v1/passthrough`,
 set `KEYGATE_EGRESS_POLICY=no-private` (or `allowlist` for a fixed provider set)
 and list any local provider explicitly.
+
+## Admin Identity and Audit Trail
+
+`/api/*` and `/metrics` accept the shared `KEYGATE_ADMIN_TOKEN` (recorded as `owner`) plus any
+named tokens in `KEYGATE_ADMIN_TOKENS` (`name:token`, comma-separated). Each token is compared in
+constant time against every configured identity, and a malformed, duplicate or placeholder entry
+stops the boot instead of being ignored — a silently dropped entry would look like working
+per-person credentials while every action still collapsed onto one actor.
+
+Every mutating `/api/*` request — `POST`, `PUT`, `PATCH`, `DELETE` — writes one row to the
+append-only `admin_audit` table with the resolved actor, the normalized path the router actually
+served, the method, the response status and the client IP. Rejected attempts are included and
+recorded as `unauthenticated`, which is what makes the trail useful after an incident. Reads are
+not recorded, and request bodies are never stored because they can contain upstream API keys.
+`GET /api/audit` returns the newest entries (optionally filtered by actor) and the console's
+**Audit Trail** tab reads it; nothing in the application updates or deletes a row.
 
 ## Security Audit History
 

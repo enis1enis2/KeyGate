@@ -131,7 +131,8 @@ Yorumlarıyla birlikte tam liste [`.env.example`](.env.example) dosyasındadır.
 | :--- | :--- | :--- |
 | `KEYGATE_MASTER_KEY` | *üretimde zorunlu* | Üst kaynak anahtarlarını diskte şifreleyen AES-256-GCM anahtarı (en az 16 karakter) |
 | `KEYGATE_MASTER_KEY_PREVIOUS` | — | Virgülle ayrılmış eski anahtarlar; yalnızca rotasyon sırasında şifre çözmede kullanılır |
-| `KEYGATE_ADMIN_TOKEN` | *üretimde zorunlu* | `/api/*` ve `/metrics` için bearer jetonu |
+| `KEYGATE_ADMIN_TOKEN` | *üretimde zorunlu* | `/api/*` ve `/metrics` için bearer jetonu (denetim kaydında `owner` olarak görünür) |
+| `KEYGATE_ADMIN_TOKENS` | — | İsteğe bağlı adlandırılmış admin jetonları (`ad:jeton`, virgülle) — denetim kaydı işlemi yapanı adıyla gösterir |
 | `KEYGATE_REQUIRE_AUTH` | `true` | `/v1/*` üzerinde ağ geçidi jetonu denetimi (üretimde kapatılamaz) |
 | `KEYGATE_DB_PATH` | `./data/keygate.sqlite` | SQLite veritabanı konumu |
 | `TRUST_PROXY` | `false` | `true` veya virgülle ayrılmış vekil adresleri/CIDR'lar; ters vekil arkasında doğru istemci IP'si için |
@@ -184,7 +185,14 @@ AI havuzu üzerinden yönlendirilir.
 ### Yönetim API'si (`/api`)
 
 Tüm `/api/*` rotaları ve `/metrics`, `Authorization: Bearer <KEYGATE_ADMIN_TOKEN>` ister. Arayüz
-jetonu `sessionStorage` içinde tutar ve sekme kapanınca siler. Sözleşme, rota şemalarından üretilir
+jetonu `sessionStorage` içinde tutar ve sekme kapanınca siler.
+
+Değişiklik yapan her `/api/*` isteği (POST, PUT, PATCH, DELETE), değişikliği yapan admin kimliğiyle
+(`KEYGATE_ADMIN_TOKENS` adı ya da eski tek jeton için `owner`), normalize edilmiş yol, dönen durum
+kodu ve istemci IP'siyle birlikte yalnızca eklenebilen bir denetim kaydına yazılır. Reddedilen
+denemeler `unauthenticated` olarak kaydedilir. Okuma istekleri kaydedilmez ve istek gövdeleri
+hiçbir zaman saklanmaz (sağlayıcı API anahtarı içerebilirler). Arayüzde **Observe → Audit Trail**
+sekmesinde görünür. Sözleşme, rota şemalarından üretilir
 ve `GET /api/openapi.json` adresinde OpenAPI 3.1 olarak sunulur.
 
 | Uç nokta | Yöntemler | Açıklama |
@@ -197,6 +205,7 @@ ve `GET /api/openapi.json` adresinde OpenAPI 3.1 olarak sunulur.
 | `/api/pricing` | `GET`, `POST`, `DELETE` | `model_pricing` satırları (milyon token başına USD) |
 | `/api/gateway-keys` | `GET`, `POST`, `DELETE` | rpm/tpm limitleri ve havuz kapsamıyla istemci bearer jetonu üret ve iptal et |
 | `/api/logs` | `GET` | Durum, sağlayıcı, model, uç nokta ve maliyetle filtrelenebilir istek izleri |
+| `/api/audit` | `GET` | Yalnızca eklenebilen admin denetim kaydı: aktör, metot, yol, durum, istemci IP'si |
 | `/api/dashboard/stats` | `GET` | KPI'lar, bugünkü harcama, havuz bazlı kullanım ve bütçesi dolan anahtarlar |
 
 ## Sağlayıcı tanımları
