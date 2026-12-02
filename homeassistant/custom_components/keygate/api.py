@@ -154,12 +154,22 @@ class KeyGateClient:
         session = await self._get_session()
         url = f"{self._base_url}/metrics"
         headers = {"Authorization": f"Bearer {self._admin_token}"}
-        async with session.get(
-            url, headers=headers, timeout=aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
-        ) as resp:
-            if resp.status in (401, 403):
-                raise KeyGateAuthError("Invalid admin token")
-            return await resp.text()
+        try:
+            async with session.get(
+                url, headers=headers, timeout=aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise KeyGateAuthError("Invalid admin token")
+                text = await resp.text()
+                if resp.status >= 400:
+                    raise KeyGateApiError(resp.status, text or "Failed to fetch metrics")
+                return text
+        except KeyGateError:
+            raise
+        except asyncio.TimeoutError as err:
+            raise KeyGateConnectionError(f"Timed out talking to {url}") from err
+        except aiohttp.ClientError as err:
+            raise KeyGateConnectionError(str(err)) from err
 
     # --- dashboard ------------------------------------------------------------
     async def async_get_dashboard_stats(self) -> dict[str, Any]:

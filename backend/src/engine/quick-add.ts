@@ -266,7 +266,7 @@ function parseModels(body: unknown): string[] | null {
 // embedded credentials and the well-known cloud metadata endpoints.
 const BLOCKED_PROBE_HOSTS = new Set(['169.254.169.254', 'metadata.google.internal']);
 
-function validatedProbeUrl(raw: string): URL {
+export function validatedProbeUrl(raw: string): URL {
   const url = new URL(raw);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`unsupported protocol: ${url.protocol}`);

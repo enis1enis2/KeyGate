@@ -107,6 +107,9 @@ class KeyGateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
             except KeyGateConnectionError:
                 errors["base"] = "cannot_connect"
+            except KeyGateApiError as err:
+                _LOGGER.debug("KeyGate API error during reconfigure: %s", err)
+                errors["base"] = "cannot_connect"
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Unexpected error reconfiguring KeyGate")
                 errors["base"] = "unknown"

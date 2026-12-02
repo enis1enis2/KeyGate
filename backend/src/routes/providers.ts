@@ -4,7 +4,8 @@ import crypto from 'crypto';
 import { ProviderRepo, ApiKeyRepo, ModelAliasRepo } from '../db/index.js';
 import { parseCurlAndDraftSpec } from '../engine/curl-parser.js';
 import { TemplateMapper } from '../engine/mapper.js';
-import { PROVIDER_PRESETS, buildProviderSpec, getPreset, scanProviderBase } from '../engine/quick-add.js';
+import { PROVIDER_PRESETS, buildProviderSpec, getPreset, scanProviderBase, validatedProbeUrl } from '../engine/quick-add.js';
+import { CONFIG } from '../config.js';
 import { encryptSecret, maskKey } from '../crypto.js';
 import type { ProviderSpec, OpenAIChatRequest, OpenAIChatResponse } from '../types/index.js';
 import { errorMessage } from '../errors.js';
@@ -184,6 +185,18 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     try {
+      const cleanKey = (body.api_key || '').trim();
+      const presetDef = getPreset(body.preset);
+
+      // DECISION: Cloud presets require a real upstream key and fail fast here rather than
+      // silently saving a provider that can never authenticate. Local servers (Ollama, LM
+      // Studio, llama.cpp, vLLM…) usually need no auth, so an inert placeholder secret is
+      // stored instead — pool routing still has a key to health-check and dispatch on, and
+      // the upstream ignores the bogus Authorization header.
+      if (presetDef?.needsKey && !cleanKey) {
+        return reply.status(400).send({ error: `API key is required for the "${presetDef.label}" preset.` });
+      }
+
       const built = buildProviderSpec({
         name: body.name.trim(),
         presetId: body.preset,
@@ -201,18 +214,6 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
         preset: built.spec.preset || 'custom',
         spec_yaml: built.specYaml,
       });
-
-      const cleanKey = (body.api_key || '').trim();
-      const presetDef = getPreset(body.preset);
-
-      // DECISION: Cloud presets require a real upstream key and fail fast here rather than
-      // silently saving a provider that can never authenticate. Local servers (Ollama, LM
-      // Studio, llama.cpp, vLLM…) usually need no auth, so an inert placeholder secret is
-      // stored instead — pool routing still has a key to health-check and dispatch on, and
-      // the upstream ignores the bogus Authorization header.
-      if (presetDef?.needsKey && !cleanKey) {
-        return reply.status(400).send({ error: `API key is required for the "${presetDef.label}" preset.` });
-      }
 
       const secret = cleanKey || 'local-no-auth';
       const keyId = crypto.randomUUID();
@@ -300,13 +301,22 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
 
     try {
       const prepared = await TemplateMapper.mapRequest(spec, testReq, body.test_key, body.model);
+      const targetUrl = validatedProbeUrl(prepared.url);
 
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), CONFIG.defaultTimeoutMs);
       const startTime = Date.now();
-      const res = await fetch(prepared.url, {
-        method: prepared.method,
-        headers: prepared.headers,
-        body: prepared.body,
-      });
+      let res: Response;
+      try {
+        res = await fetch(targetUrl, {
+          method: prepared.method,
+          headers: prepared.headers,
+          body: prepared.body,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
       const latencyMs = Date.now() - startTime;
 
       const rawText = await res.text();
@@ -328,6 +338,15 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      let parsedPreparedBody: unknown = undefined;
+      if (prepared.body) {
+        try {
+          parsedPreparedBody = JSON.parse(prepared.body);
+        } catch {
+          parsedPreparedBody = prepared.body;
+        }
+      }
+
       return reply.send({
         success: res.ok,
         statusCode: res.status,
@@ -336,7 +355,7 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
           url: prepared.url,
           method: prepared.method,
           headers: prepared.headers,
-          body: prepared.body ? JSON.parse(prepared.body) : undefined,
+          body: parsedPreparedBody,
         },
         rawResponse: rawJson,
         mappedResponse,

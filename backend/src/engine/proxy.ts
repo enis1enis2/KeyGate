@@ -59,7 +59,7 @@ export interface ProxyEndpointOptions {
   ensureUsage?: boolean;
 }
 
-interface MultipartEntry {
+export interface MultipartEntry {
   kind: 'field' | 'file';
   name: string;
   value?: string;
@@ -68,9 +68,17 @@ interface MultipartEntry {
   data?: Buffer;
 }
 
-const MULTIPART_BOUNDARY_PREFIX = 'keygate-boundary-';
+export const MULTIPART_BOUNDARY_PREFIX = 'keygate-boundary-';
 
-async function readMultipart(request: FastifyRequest): Promise<MultipartEntry[]> {
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n\0]+/g, '');
+}
+
+function sanitizeQuotedParam(value: string): string {
+  return sanitizeHeaderValue(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+export async function readMultipart(request: FastifyRequest): Promise<MultipartEntry[]> {
   const entries: MultipartEntry[] = [];
   for await (const part of request.parts()) {
     if (part.type === 'file') {
@@ -90,26 +98,29 @@ async function readMultipart(request: FastifyRequest): Promise<MultipartEntry[]>
 }
 
 // Re-serialized with a fresh boundary so auth/model fields can be rewritten per attempt.
-function serializeMultipart(entries: MultipartEntry[], boundary: string): Buffer {
+export function serializeMultipart(entries: MultipartEntry[], boundary: string): Buffer {
   const chunks: Buffer[] = [];
   for (const entry of entries) {
+    const safeName = sanitizeQuotedParam(entry.name);
     chunks.push(Buffer.from(`--${boundary}\r\n`, 'utf8'));
     if (entry.kind === 'field') {
       chunks.push(
         Buffer.from(
-          `Content-Disposition: form-data; name="${entry.name}"\r\n\r\n${entry.value ?? ''}\r\n`,
+          `Content-Disposition: form-data; name="${safeName}"\r\n\r\n${entry.value ?? ''}\r\n`,
           'utf8'
         )
       );
     } else {
+      const safeFilename = sanitizeQuotedParam(entry.filename ?? 'file');
+      const safeContentType = sanitizeHeaderValue(entry.contentType || 'application/octet-stream');
       chunks.push(
         Buffer.from(
-          `Content-Disposition: form-data; name="${entry.name}"; filename="${entry.filename ?? 'file'}"\r\n`,
+          `Content-Disposition: form-data; name="${safeName}"; filename="${safeFilename}"\r\n`,
           'utf8'
         )
       );
       chunks.push(
-        Buffer.from(`Content-Type: ${entry.contentType || 'application/octet-stream'}\r\n\r\n`, 'utf8')
+        Buffer.from(`Content-Type: ${safeContentType}\r\n\r\n`, 'utf8')
       );
       chunks.push(entry.data ?? Buffer.alloc(0));
       chunks.push(Buffer.from('\r\n', 'utf8'));
@@ -304,7 +315,11 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
   const sticky = resourceId ? StickyRouteRepo.get(resourceId) : null;
 
   // ---- Auth: identity, pool scope, rate slots (once per inbound request) --
-  const auth = authorizeGatewayKey(request, { alias: sticky?.pool_name || poolName });
+  const scopedAlias = sticky?.pool_name || poolName;
+  const auth = authorizeGatewayKey(request, {
+    alias: scopedAlias,
+    requireWildcard: !scopedAlias,
+  });
   if (!auth.authenticated) return sendAuthError(reply, auth);
 
   if (opts.requireModel && !poolName) {
@@ -422,9 +437,10 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
     cost: number;
     responseSnippet: string | null;
     isStream: boolean;
-  }): void => {
+  }): string => {
+    const logId = crypto.randomUUID();
     RequestLogRepo.insert({
-      id: crypto.randomUUID(),
+      id: logId,
       trace_id: traceId,
       gateway_key_id: auth.keyId || null,
       alias_name: poolName || null,
@@ -446,6 +462,7 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
       pool_name: poolName || null,
       created_at: new Date().toISOString(),
     });
+    return logId;
   };
 
   let lastError: unknown = null;
@@ -482,16 +499,18 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
         message: info.message || 'Unknown upstream error',
       };
 
-      cb.recordCallResult(
-        attempt.key.id,
-        false,
-        info.latencyMs || 0,
-        0,
-        0,
-        classified.errorType,
-        classified.message,
-        classified.retryAfterMs
-      );
+      if (classified.errorType !== 'fatal') {
+        cb.recordCallResult(
+          attempt.key.id,
+          false,
+          info.latencyMs || 0,
+          0,
+          0,
+          classified.errorType,
+          classified.message,
+          classified.retryAfterMs
+        );
+      }
       writeLog({
         attempt,
         status: 'error',
@@ -504,6 +523,10 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
         responseSnippet: classified.message,
         isStream: wantsStream,
       });
+
+      if (classified.errorType === 'fatal') {
+        throw err;
+      }
 
       lastError = err;
       continue;
@@ -619,7 +642,7 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
     clientCommitted = true;
     stopTimer();
     cb.recordCallResult(attempt.key.id, true, latencyMs, 0, 0);
-    writeLog({
+    const streamLogId = writeLog({
       attempt,
       status: 'success',
       statusCode: upstream.status,
@@ -667,7 +690,7 @@ export async function proxyEndpoint(opts: ProxyEndpointOptions): Promise<Fastify
           usage.promptTokens,
           usage.completionTokens
         );
-        RequestLogRepo.finalizeUsage(traceId, usage.promptTokens, usage.completionTokens, cost, auth.keyId ?? null);
+        RequestLogRepo.finalizeUsageById(streamLogId, usage.promptTokens, usage.completionTokens, cost);
         if (cost > 0) ApiKeyRepo.addDailyUsage(attempt.key.id, cost);
         finalizeGatewayUsage(auth.keyId, usage.totalTokens);
       }

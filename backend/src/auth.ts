@@ -122,6 +122,8 @@ interface AuthorizeOptions {
    * part of any pool, so only wildcard keys may reach it.
    */
   aliases?: string[];
+  /** Require an unrestricted (`*`) key when no pool/provider scope can be derived. */
+  requireWildcard?: boolean;
   /** Overrides the denial message so each surface can name what was denied. */
   scopeError?: string;
 }
@@ -136,6 +138,13 @@ export function authorizeGatewayKey(
   if (!auth.authenticated || !auth.key) return auth;
 
   const key = auth.key;
+
+  if (opts?.requireWildcard && !isWildcardKey(key)) {
+    return denialResult(
+      'model_not_allowed',
+      opts.scopeError ?? 'Gateway API key is scoped to specific pools and must specify an allowed model.'
+    );
+  }
 
   if (opts?.alias && !isAliasAllowed(key, opts.alias)) {
     return denialResult(

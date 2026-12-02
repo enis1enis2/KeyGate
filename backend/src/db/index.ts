@@ -419,6 +419,21 @@ export const RequestLogRepo = {
     return res.changes > 0;
   },
 
+  finalizeUsageById(
+    id: string,
+    promptTokens: number,
+    completionTokens: number,
+    cost: number
+  ): boolean {
+    const db = getDb();
+    const res = db.prepare(`
+      UPDATE request_logs
+      SET prompt_tokens = ?, completion_tokens = ?, cost = ?
+      WHERE id = ?
+    `).run(promptTokens, completionTokens, cost, id);
+    return res.changes > 0;
+  },
+
   getSpendByKeyToday(keyId: string): number {
     const db = getDb();
     const row = db.prepare(`

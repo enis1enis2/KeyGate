@@ -10,6 +10,12 @@ import { SmartRouter } from '../engine/router.js';
 import { decryptSecret } from '../crypto.js';
 import { TemplateMapper } from '../engine/mapper.js';
 import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
+import {
+  MULTIPART_BOUNDARY_PREFIX,
+  readMultipart,
+  serializeMultipart,
+} from '../engine/proxy.js';
+import { RequestLogRepo } from '../db/index.js';
 import { errorMessage } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
 
@@ -207,23 +213,70 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
     const startTime = Date.now();
     const traceId = crypto.randomUUID();
     let clientCommitted = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CONFIG.defaultTimeoutMs);
     try {
       const fetchOpts: RequestInit = {
         method: request.method,
         headers: authed.headers,
+        signal: controller.signal,
       };
 
-      if (['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase()) && authed.bodyObj !== undefined) {
-        fetchOpts.body = typeof authed.bodyObj === 'string' ? authed.bodyObj : JSON.stringify(authed.bodyObj);
+      const upperMethod = request.method.toUpperCase();
+      if (['POST', 'PUT', 'PATCH'].includes(upperMethod)) {
+        const contentType = String(request.headers['content-type'] ?? '');
+        if (contentType.includes('multipart/form-data')) {
+          const entries = await readMultipart(request);
+          const boundary = `${MULTIPART_BOUNDARY_PREFIX}${crypto.randomUUID()}`;
+          authed.headers['content-type'] = `multipart/form-data; boundary=${boundary}`;
+          fetchOpts.body = serializeMultipart(entries, boundary) as unknown as BodyInit;
+        } else if (authed.bodyObj !== undefined) {
+          fetchOpts.body = typeof authed.bodyObj === 'string' ? authed.bodyObj : JSON.stringify(authed.bodyObj);
+        }
       }
 
       // The client-controlled path was validated against the admin-configured provider
       // origin immediately above; it cannot change host, protocol or escape the base path.
       // Accepted risk — see report.md §10.3.
       const upstreamRes = await fetch(upstreamUrl, fetchOpts);
+      clearTimeout(timer);
       const latencyMs = Date.now() - startTime;
 
-      CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, upstreamRes.ok, latencyMs);
+      const isKeyFailure =
+        !upstreamRes.ok &&
+        (upstreamRes.status === 429 ||
+          upstreamRes.status === 401 ||
+          upstreamRes.status === 403 ||
+          upstreamRes.status >= 500);
+      if (upstreamRes.ok) {
+        CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, true, latencyMs);
+      } else if (isKeyFailure) {
+        CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, false, latencyMs);
+      }
+
+      RequestLogRepo.insert({
+        id: crypto.randomUUID(),
+        trace_id: traceId,
+        gateway_key_id: auth.keyId || null,
+        alias_name: null,
+        provider_id: provider,
+        key_id: selectedKey.id,
+        model: wildcard || 'passthrough',
+        status: upstreamRes.ok ? 'success' : 'error',
+        status_code: upstreamRes.status,
+        error_type: upstreamRes.ok ? null : upstreamRes.status === 429 ? 'rate_limit' : upstreamRes.status >= 500 ? 'retryable' : 'fatal',
+        latency_ms: latencyMs,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        is_stream: 0,
+        is_hedged: 0,
+        request_snippet: `${upperMethod} /${wildcard}`.slice(0, 300),
+        response_snippet: `HTTP ${upstreamRes.status}`,
+        endpoint: 'passthrough',
+        cost: 0,
+        pool_name: null,
+        created_at: new Date().toISOString(),
+      });
 
       // DECISION: The response is streamed chunk-by-chunk instead of buffered, so large files
       // and SSE streams pass through with bounded memory. Length/encoding headers are dropped
@@ -252,12 +305,38 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
       reply.raw.end();
       return reply;
     } catch (err) {
-      CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, false, Date.now() - startTime);
+      clearTimeout(timer);
+      const latencyMs = Date.now() - startTime;
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      CircuitBreakerManager.getInstance().recordCallResult(selectedKey.id, false, latencyMs);
+      RequestLogRepo.insert({
+        id: crypto.randomUUID(),
+        trace_id: traceId,
+        gateway_key_id: auth.keyId || null,
+        alias_name: null,
+        provider_id: provider,
+        key_id: selectedKey.id,
+        model: wildcard || 'passthrough',
+        status: 'error',
+        status_code: isTimeout ? 504 : 502,
+        error_type: isTimeout ? 'timeout' : 'retryable',
+        latency_ms: latencyMs,
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        is_stream: 0,
+        is_hedged: 0,
+        request_snippet: `${request.method.toUpperCase()} /${wildcard}`.slice(0, 300),
+        response_snippet: errorMessage(err).slice(0, 300),
+        endpoint: 'passthrough',
+        cost: 0,
+        pool_name: null,
+        created_at: new Date().toISOString(),
+      });
       if (clientCommitted) {
         reply.raw.end();
         return reply;
       }
-      return reply.status(502).send({ error: { message: `Passthrough failed: ${errorMessage(err)}` } });
+      return reply.status(isTimeout ? 504 : 502).send({ error: { message: `Passthrough failed: ${errorMessage(err)}` } });
     }
   });
 };

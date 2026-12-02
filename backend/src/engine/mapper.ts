@@ -164,13 +164,9 @@ export class TemplateMapper {
       };
     }
 
-    // Escape hatch check: custom adapter
+    // Escape hatch check: custom_adapter dynamic imports are disabled for security.
     if (spec.custom_adapter) {
-      // DECISION: Allow custom adapter execution for bespoke API handshakes
-      const adapter = await import(spec.custom_adapter).catch(() => null);
-      if (adapter && typeof adapter.transformRequest === 'function') {
-        return adapter.transformRequest(spec, req, decryptedKey, targetModel);
-      }
+      throw new Error('custom_adapter is disabled; use declarative jsonata or handlebars mappings.');
     }
 
     // Custom declarative template mapping
@@ -226,12 +222,8 @@ export class TemplateMapper {
       }
     }
 
-    // Escape hatch
     if (spec.custom_adapter) {
-      const adapter = await import(spec.custom_adapter).catch(() => null);
-      if (adapter && typeof adapter.transformResponse === 'function') {
-        return adapter.transformResponse(spec, rawBody, modelName);
-      }
+      throw new Error('custom_adapter is disabled; use declarative jsonata or handlebars mappings.');
     }
 
     const mapping = spec.response_mapping;

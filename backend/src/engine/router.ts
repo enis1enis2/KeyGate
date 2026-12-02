@@ -43,6 +43,7 @@ export interface RouteAttemptResult {
   isStream: boolean;
   isHedged: boolean;
   spec: ProviderSpec;
+  logId?: string;
 }
 
 export class SmartRouter {
@@ -453,8 +454,9 @@ export class SmartRouter {
           );
           ApiKeyRepo.addDailyUsage(key.id, cost);
 
+          const logId = crypto.randomUUID();
           RequestLogRepo.insert({
-            id: crypto.randomUUID(),
+            id: logId,
             trace_id: traceId,
             gateway_key_id: gatewayKeyId || null,
             alias_name: aliasName,
@@ -487,6 +489,7 @@ export class SmartRouter {
             isStream: Boolean(req.stream),
             isHedged: false,
             spec,
+            logId,
           };
         } catch (err) {
           const info = toErrorInfo(err);
@@ -496,16 +499,18 @@ export class SmartRouter {
             message: info.message || 'Unknown routing error',
           };
 
-          cb.recordCallResult(
-            key.id,
-            false,
-            info.latencyMs || 0,
-            0,
-            0,
-            classified.errorType,
-            classified.message,
-            classified.retryAfterMs
-          );
+          if (classified.errorType !== 'fatal') {
+            cb.recordCallResult(
+              key.id,
+              false,
+              info.latencyMs || 0,
+              0,
+              0,
+              classified.errorType,
+              classified.message,
+              classified.retryAfterMs
+            );
+          }
 
           RequestLogRepo.insert({
             id: crypto.randomUUID(),
@@ -531,15 +536,12 @@ export class SmartRouter {
             created_at: new Date().toISOString(),
           });
 
-          lastError = err;
-
-          // DECISION: If error is retryable, rate_limit, or auth_fail, failover immediately to next key/target.
-          if (['retryable', 'rate_limit', 'auth_fail', 'quota_exhausted'].includes(classified.errorType)) {
-            continue; // Proceed to next key or target
-          } else {
-            // Fatal error: abort chain unless other targets exist
-            continue;
+          if (classified.errorType === 'fatal') {
+            throw err;
           }
+
+          lastError = err;
+          continue;
         }
       }
     }
@@ -571,66 +573,160 @@ export class SmartRouter {
     req: OpenAIChatRequest,
     timeoutMs: number,
     hedgeDelayMs: number,
-    _traceId: string,
-    _gatewayKeyId: string | undefined,
-    _aliasName: string
+    traceId: string,
+    gatewayKeyId: string | undefined,
+    aliasName: string
   ): Promise<RouteAttemptResult> {
     const cb = CircuitBreakerManager.getInstance();
 
     return new Promise<RouteAttemptResult>((resolve, reject) => {
-      let resolved = false;
+      let settled = false;
       let primaryFinished = false;
+      let secondaryLaunched = false;
+      let secondaryFinished = false;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastFailure: unknown = null;
 
-      const finish = (result: RouteAttemptResult) => {
-        if (!resolved) {
-          resolved = true;
-          resolve(result);
+      const recordFailure = (keyId: string, err: unknown) => {
+        const info = toErrorInfo(err);
+        const classified: ClassifiedError = info.classified ?? {
+          errorType: 'fatal',
+          statusCode: 500,
+          message: info.message || 'Unknown routing error',
+        };
+        if (classified.errorType !== 'fatal') {
+          cb.recordCallResult(
+            keyId,
+            false,
+            info.latencyMs || 0,
+            0,
+            0,
+            classified.errorType,
+            classified.message,
+            classified.retryAfterMs
+          );
         }
+        RequestLogRepo.insert({
+          id: crypto.randomUUID(),
+          trace_id: traceId,
+          gateway_key_id: gatewayKeyId || null,
+          alias_name: aliasName,
+          provider_id: spec.id,
+          key_id: keyId,
+          model,
+          status: 'error',
+          status_code: info.statusCode || 500,
+          error_type: classified.errorType,
+          latency_ms: info.latencyMs || 0,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          is_stream: 0,
+          is_hedged: keyId === secondaryKey.id ? 1 : 0,
+          request_snippet: JSON.stringify(req.messages?.slice(-1)),
+          response_snippet: classified.message,
+          endpoint: 'chat',
+          cost: 0,
+          pool_name: aliasName,
+          created_at: new Date().toISOString(),
+        });
+      };
+
+      const maybeReject = () => {
+        if (settled) return;
+        if (primaryFinished && (!secondaryLaunched || secondaryFinished)) {
+          settled = true;
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          reject(lastFailure);
+        }
+      };
+
+      const finish = (
+        keyId: string,
+        isHedged: boolean,
+        res: {
+          response?: OpenAIChatResponse;
+          streamResponse?: Response;
+          latencyMs: number;
+          statusCode: number;
+          promptTokens: number;
+          completionTokens: number;
+        }
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+
+        cb.recordCallResult(keyId, true, res.latencyMs, res.promptTokens, res.completionTokens);
+        const cost = computeCost(spec.id, model, res.promptTokens, res.completionTokens);
+        ApiKeyRepo.addDailyUsage(keyId, cost);
+
+        const logId = crypto.randomUUID();
+        RequestLogRepo.insert({
+          id: logId,
+          trace_id: traceId,
+          gateway_key_id: gatewayKeyId || null,
+          alias_name: aliasName,
+          provider_id: spec.id,
+          key_id: keyId,
+          model,
+          status: 'success',
+          status_code: res.statusCode,
+          error_type: null,
+          latency_ms: res.latencyMs,
+          prompt_tokens: res.promptTokens,
+          completion_tokens: res.completionTokens,
+          is_stream: 0,
+          is_hedged: isHedged ? 1 : 0,
+          request_snippet: JSON.stringify(req.messages?.slice(-1)),
+          response_snippet: typeof res.response?.choices?.[0]?.message?.content === 'string'
+            ? res.response.choices[0].message.content.slice(0, 300)
+            : res.response?.choices?.[0]?.message?.content ? JSON.stringify(res.response.choices[0].message.content).slice(0, 300) : null,
+          endpoint: 'chat',
+          cost,
+          pool_name: aliasName,
+          created_at: new Date().toISOString(),
+        });
+
+        resolve({
+          ...res,
+          providerId: spec.id,
+          keyId,
+          model,
+          isStream: false,
+          isHedged,
+          spec,
+          logId,
+        });
       };
 
       // Launch primary
       this.executeAttempt(spec, primaryKey, model, req, timeoutMs, false)
         .then((res) => {
           primaryFinished = true;
-          cb.recordCallResult(primaryKey.id, true, res.latencyMs, res.promptTokens, res.completionTokens);
-          finish({
-            ...res,
-            providerId: spec.id,
-            keyId: primaryKey.id,
-            model,
-            isStream: false,
-            isHedged: false,
-            spec,
-          });
+          finish(primaryKey.id, false, res);
         })
-        .catch((_err) => {
+        .catch((err) => {
           primaryFinished = true;
-          if (!resolved) {
-            // If primary fails quickly before hedge fires, hedge will still run or we reject
-          }
+          lastFailure = err;
+          recordFailure(primaryKey.id, err);
+          maybeReject();
         });
 
       // Launch speculative hedged request after delay
-      setTimeout(() => {
-        if (primaryFinished || resolved) return;
+      hedgeTimer = setTimeout(() => {
+        if (primaryFinished || settled) return;
+        secondaryLaunched = true;
 
         this.executeAttempt(spec, secondaryKey, model, req, timeoutMs, true)
           .then((res) => {
-            cb.recordCallResult(secondaryKey.id, true, res.latencyMs, res.promptTokens, res.completionTokens);
-            finish({
-              ...res,
-              providerId: spec.id,
-              keyId: secondaryKey.id,
-              model,
-              isStream: false,
-              isHedged: true,
-              spec,
-            });
+            secondaryFinished = true;
+            finish(secondaryKey.id, true, res);
           })
           .catch((err) => {
-            if (!resolved && primaryFinished) {
-              reject(err);
-            }
+            secondaryFinished = true;
+            lastFailure = err;
+            recordFailure(secondaryKey.id, err);
+            maybeReject();
           });
       }, hedgeDelayMs);
     });

@@ -16,6 +16,7 @@ import type { RequestLogRecord } from '../src/types/index.js';
 import { encryptSecret, generateGatewayToken } from '../src/crypto.js';
 import { GatewayQuota } from '../src/engine/gateway-quota.js';
 import { CircuitBreakerManager } from '../src/engine/circuit-breaker.js';
+import { serializeMultipart } from '../src/engine/proxy.js';
 import type { ProviderSpec } from '../src/types/index.js';
 
 // Security audit regression suite. Each block pins a trust-boundary behavior:
@@ -140,6 +141,15 @@ function createMockServer(): http.Server {
       if (pathname === '/v1/moderations') {
         return json(res, 200, { id: 'modr_sec', results: [{ flagged: false }] });
       }
+      if (pathname === '/v1/files' && req.method === 'GET') {
+        return json(res, 200, { object: 'list', data: [] });
+      }
+      if (pathname === '/v1/batches' && req.method === 'GET') {
+        return json(res, 200, { object: 'list', data: [] });
+      }
+      if (pathname === '/v1/chat/completions' && req.method === 'POST') {
+        // Handled above, kept for clarity
+      }
       json(res, 404, { error: { message: `unhandled ${pathname}` } });
     });
   });
@@ -171,6 +181,7 @@ function createMockServer(): http.Server {
       chat: '/chat/completions',
       moderations: '/moderations',
       models: '/models',
+      files: '/files',
     },
     http_method: 'POST',
     auth: { type: 'header', name: 'Authorization', template: 'Bearer {{key}}' },
@@ -556,5 +567,109 @@ describe('x-trace-id handling', () => {
     // Another principal's row sharing the same trace id must stay untouched.
     expect(b.cost).toBe(0);
     expect(b.prompt_tokens).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------
+// G. Re-audit regression tests (model-less scope, multipart, fatal CB, finalizeUsageById)
+// ---------------------------------------------------------------------
+describe('audit-2026-12 regressions', () => {
+  it('blocks pool-scoped keys from model-less /v1/files and /v1/batches endpoints', async () => {
+    const filesRes = await fetch(`http://127.0.0.1:${appPort}/v1/files`, {
+      headers: { Authorization: `Bearer ${scopedOkToken}` },
+    });
+    expect(filesRes.status).toBe(403);
+    expect(((await filesRes.json()) as { error?: { code?: string } }).error?.code).toBe('model_not_allowed');
+
+    const batchesRes = await fetch(`http://127.0.0.1:${appPort}/v1/batches`, {
+      headers: { Authorization: `Bearer ${scopedNoToken}` },
+    });
+    expect(batchesRes.status).toBe(403);
+    expect(((await batchesRes.json()) as { error?: { code?: string } }).error?.code).toBe('model_not_allowed');
+
+    const openFilesRes = await fetch(`http://127.0.0.1:${appPort}/v1/files`, {
+      headers: { Authorization: `Bearer ${fullToken}` },
+    });
+    expect(openFilesRes.status).toBe(200);
+  });
+
+  it('sanitizes CRLF and quotes in serializeMultipart headers', () => {
+    const buf = serializeMultipart(
+      [
+        {
+          kind: 'file',
+          name: 'file"\r\nX-Injected: yes',
+          filename: 'evil"\r\nContent-Disposition: form-data; name="api_key',
+          contentType: 'text/plain\r\nX-Evil: 1',
+          data: Buffer.from('abc'),
+        },
+      ],
+      'test-boundary'
+    );
+    const text = buf.toString('utf8');
+    expect(text).not.toContain('\r\nX-Injected:');
+    expect(text).not.toContain('\r\nX-Evil:');
+    expect(text).not.toContain('\r\nContent-Disposition: form-data; name="api_key');
+    expect(text).toContain('filename="evil\\"Content-Disposition: form-data; name=\\"api_key"');
+  });
+
+  it('finalizeUsageById updates only the targeted log row id', () => {
+    const baseRow = (id: string, status: 'success' | 'error'): RequestLogRecord => ({
+      id,
+      trace_id: 'failover-trace-1',
+      gateway_key_id: 'gwk-a',
+      alias_name: POOL,
+      provider_id: PROVIDER_ID,
+      key_id: KEY_ID,
+      model: 'up-model',
+      status,
+      status_code: status === 'success' ? 200 : 500,
+      error_type: status === 'success' ? null : 'retryable',
+      latency_ms: 10,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      is_stream: 1,
+      is_hedged: 0,
+      request_snippet: null,
+      response_snippet: null,
+      endpoint: 'chat',
+      cost: 0,
+      pool_name: POOL,
+      created_at: new Date().toISOString(),
+    });
+
+    RequestLogRepo.insert(baseRow('log-err-1', 'error'));
+    RequestLogRepo.insert(baseRow('log-ok-1', 'success'));
+
+    RequestLogRepo.finalizeUsageById('log-ok-1', 20, 10, 1.25);
+
+    const rows = RequestLogRepo.getRecent(50);
+    const errRow = rows.find((r) => r.id === 'log-err-1')!;
+    const okRow = rows.find((r) => r.id === 'log-ok-1')!;
+    expect(errRow.cost).toBe(0);
+    expect(errRow.prompt_tokens).toBe(0);
+    expect(okRow.cost).toBe(1.25);
+    expect(okRow.prompt_tokens).toBe(20);
+  });
+
+  it('does not trip circuit breaker on fatal 4xx responses via passthrough', async () => {
+    for (let i = 0; i < 4; i++) {
+      const res = await rawGet(appPort, '/v1/passthrough/sec-upstream/nonexistent-endpoint', [
+        `Authorization: Bearer ${fullToken}`,
+      ]);
+      expect(res.status).toBe(404);
+    }
+    const cb = CircuitBreakerManager.getInstance();
+    expect(cb.isKeyAvailable(KEY_ID).available).toBe(true);
+  });
+
+  it('rejects non-array messages on /v1/chat/completions with 400', async () => {
+    const res = await post('/v1/chat/completions', {
+      model: POOL,
+      messages: 'not-an-array',
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { code?: string } };
+    expect(body.error?.code).toBe('missing_required_fields');
   });
 });

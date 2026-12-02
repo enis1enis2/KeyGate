@@ -87,7 +87,7 @@ export async function buildServer() {
       request.log.error({ err: error, url: request.url }, 'Unhandled request error');
     }
 
-    if (request.url.startsWith('/v1')) {
+    if (isDataPlanePath(request.url)) {
       const type =
         statusCode >= 500 ? 'api_error'
           : statusCode === 429 ? 'rate_limit_error'
@@ -194,19 +194,6 @@ export async function buildServer() {
     }
   });
 
-  // DECISION: Baseline hardening headers for the SPA and JSON responses. Streaming/binary
-  // responses that write to reply.raw bypass these, which is harmless for SSE/audio bodies.
-  fastify.addHook('onRequest', async (request, reply) => {
-    reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('X-Frame-Options', 'DENY');
-    reply.header('Referrer-Policy', 'no-referrer');
-    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    reply.header(
-      'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-    );
-  });
-
   // DECISION: Multipart bodies are parsed so pool scope can be enforced on image/audio
   // requests, then re-serialized by engine/proxy.ts; the size cap bounds gateway memory.
   await fastify.register(multipart, {
@@ -257,7 +244,7 @@ export async function buildServer() {
 
     // SPA fallback: any non-API route serves index.html
     fastify.setNotFoundHandler((request, reply) => {
-      if (request.url.startsWith('/api') || request.url.startsWith('/v1')) {
+      if (isManagementPath(request.url) || isDataPlanePath(request.url)) {
         return reply.status(404).send({ error: 'Endpoint not found' });
       }
       return reply.sendFile('index.html');

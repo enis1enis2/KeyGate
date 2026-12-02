@@ -147,7 +147,7 @@ async function runSearchedChat(args: {
 // Replay a buffered answer as a standards-compliant SSE stream (content, usage, finish, [DONE]).
 function writeSynthesizedStream(
   reply: FastifyReply,
-  args: { result: RouteAttemptResult; content: string; promptTokens: number; completionTokens: number; queries: string[] }
+  args: { traceId: string; result: RouteAttemptResult; content: string; promptTokens: number; completionTokens: number; queries: string[] }
 ): void {
   const created = Math.floor(Date.now() / 1000);
   const id = args.result.response?.id || `chatcmpl-${Date.now()}`;
@@ -158,7 +158,7 @@ function writeSynthesizedStream(
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
-    'x-trace-id': id,
+    'x-trace-id': args.traceId,
     'x-keygate-provider': args.result.providerId,
     'x-keygate-model': args.result.model,
     'x-keygate-search': args.queries.join(' | '),
@@ -259,10 +259,10 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
       return sendAuthError(reply, auth);
     }
 
-    if (!body || !body.model || !body.messages) {
+    if (!body || typeof body.model !== 'string' || !body.model || !Array.isArray(body.messages)) {
       return reply.status(400).send({
         error: {
-          message: 'Invalid request body. Required fields: model, messages.',
+          message: 'Invalid request body. Required fields: model (string), messages (array).',
           type: 'invalid_request_error',
           code: 'missing_required_fields',
         },
@@ -329,7 +329,7 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
             .send(response);
         }
 
-        writeSynthesizedStream(reply, outcome);
+        writeSynthesizedStream(reply, { ...outcome, traceId });
         return reply;
       } catch (err) {
         const info = toErrorInfo(err);
@@ -382,8 +382,55 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
         const reader = result.streamResponse.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
-        let streamUsage: StreamUsage | null = null;
+        let streamUsage = null as StreamUsage | null;
         let streamedContent = '';
+
+        const writeLine = async (chunk: string): Promise<void> => {
+          if (!reply.raw.write(chunk)) {
+            await new Promise<void>((resolve) => reply.raw.once('drain', () => resolve()));
+          }
+        };
+
+        const processLine = async (line: string): Promise<void> => {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith(':')) return;
+
+          if (trimmed === 'data: [DONE]') {
+            await writeLine('data: [DONE]\n\n');
+            return;
+          }
+
+          if (trimmed.startsWith('data: ')) {
+            const dataContent = trimmed.slice(6).trim();
+            try {
+              const parsed = JSON.parse(dataContent);
+              const usage = readStreamUsage(parsed);
+              if (usage) streamUsage = usage;
+              const mappedChunk = await TemplateMapper.mapChunk(result.spec, parsed, body.model);
+              if (mappedChunk) {
+                const delta = mappedChunk.choices?.[0]?.delta?.content;
+                if (typeof delta === 'string') streamedContent += delta;
+                await writeLine(`data: ${JSON.stringify(mappedChunk)}\n\n`);
+              }
+            } catch {
+              await writeLine(`${trimmed}\n\n`);
+            }
+          } else {
+            try {
+              const parsed = JSON.parse(trimmed);
+              const usage = readStreamUsage(parsed);
+              if (usage) streamUsage = usage;
+              const mappedChunk = await TemplateMapper.mapChunk(result.spec, parsed, body.model);
+              if (mappedChunk) {
+                const delta = mappedChunk.choices?.[0]?.delta?.content;
+                if (typeof delta === 'string') streamedContent += delta;
+                await writeLine(`data: ${JSON.stringify(mappedChunk)}\n\n`);
+              }
+            } catch {
+              // Ignore parse error on partial chunks
+            }
+          }
+        };
 
         try {
           while (true) {
@@ -395,51 +442,16 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
             buffer = lines.pop() || '';
 
             for (const line of lines) {
-              const trimmed = line.trim();
-              if (!trimmed || trimmed.startsWith(':')) continue; // Skip SSE comments or empty lines
-
-              if (trimmed === 'data: [DONE]') {
-                reply.raw.write('data: [DONE]\n\n');
-                continue;
-              }
-
-              if (trimmed.startsWith('data: ')) {
-                const dataContent = trimmed.slice(6).trim();
-                try {
-                  const parsed = JSON.parse(dataContent);
-                  const usage = readStreamUsage(parsed);
-                  if (usage) streamUsage = usage;
-                  const mappedChunk = await TemplateMapper.mapChunk(result.spec, parsed, body.model);
-                  if (mappedChunk) {
-                    const delta = mappedChunk.choices?.[0]?.delta?.content;
-                    if (typeof delta === 'string') streamedContent += delta;
-                    reply.raw.write(`data: ${JSON.stringify(mappedChunk)}\n\n`);
-                  }
-                } catch {
-                  // Pass raw if non-json
-                  reply.raw.write(`${trimmed}\n\n`);
-                }
-              } else {
-                // NDJSON or raw text chunk
-                try {
-                  const parsed = JSON.parse(trimmed);
-                  const usage = readStreamUsage(parsed);
-                  if (usage) streamUsage = usage;
-                  const mappedChunk = await TemplateMapper.mapChunk(result.spec, parsed, body.model);
-                  if (mappedChunk) {
-                    const delta = mappedChunk.choices?.[0]?.delta?.content;
-                    if (typeof delta === 'string') streamedContent += delta;
-                    reply.raw.write(`data: ${JSON.stringify(mappedChunk)}\n\n`);
-                  }
-                } catch {
-                  // Ignore parse error on partial chunks
-                }
-              }
+              await processLine(line);
             }
           }
 
+          if (buffer.trim()) {
+            await processLine(buffer);
+          }
+
           // Emit final standard [DONE] sentinel
-          reply.raw.write('data: [DONE]\n\n');
+          await writeLine('data: [DONE]\n\n');
         } finally {
           reader.releaseLock();
           reply.raw.end();
@@ -450,7 +462,11 @@ export const chatRoutes: FastifyPluginAsync = async (fastify) => {
         const completionTokens = streamUsage?.completion_tokens || 0;
         if (streamUsage || streamedContent) {
           const cost = computeCost(result.providerId, result.model, promptTokens, completionTokens);
-          RequestLogRepo.finalizeUsage(traceId, promptTokens, completionTokens, cost, auth.keyId ?? null);
+          if (result.logId) {
+            RequestLogRepo.finalizeUsageById(result.logId, promptTokens, completionTokens, cost);
+          } else {
+            RequestLogRepo.finalizeUsage(traceId, promptTokens, completionTokens, cost, auth.keyId ?? null);
+          }
           if (cost > 0) ApiKeyRepo.addDailyUsage(result.keyId, cost);
           GatewayQuota.addTokens(auth.keyId || '', promptTokens + completionTokens);
         }
