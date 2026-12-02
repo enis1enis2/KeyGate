@@ -32,6 +32,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: deps(actions)
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: docker
     directory: /
