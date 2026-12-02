@@ -18,14 +18,22 @@ export default defineConfig({
       // excluded so the coverage floor still measures the console's real API
       // client and shared UI rather than ~1.5k lines of mock fixtures.
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/types.ts', 'src/main.tsx', 'src/demo/**'],
-      // Ratchet: the suite currently covers the shared dialogs and the API client deeply but not
-      // the tab screens, so the floor sits just below today's numbers to catch regressions
-      // without pretending the UI is fully covered.
+      // Ratchet, not a target: the suite covers the shared dialogs, the API client and the three
+      // smallest tab screens (Pricing, Logs, History), so the floor sits just under measured
+      // coverage (27.39 / 21.66 / 28.41 / 28.04) and fails on any regression. The per-file floor
+      // keeps the API client — where the auth and error handling lives — from being diluted by the
+      // still-untested screens.
       thresholds: {
-        statements: 7,
-        branches: 4,
-        functions: 6,
-        lines: 7,
+        statements: 27,
+        branches: 21,
+        functions: 27,
+        lines: 27,
+        'src/api.ts': {
+          statements: 44,
+          branches: 36,
+          functions: 43,
+          lines: 45,
+        },
       },
     },
   },

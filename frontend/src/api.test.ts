@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   UnauthorizedError,
+  addKey,
   clearAdminToken,
+  clearHistory,
+  deleteGatewayKey,
   errorMessage,
+  fetchHistory,
+  fetchLogs,
+  fetchProviders,
   fetchStats,
   getAdminToken,
+  saveProvider,
   setAdminToken,
   subscribeToUnauthorized,
 } from './api';
@@ -74,10 +81,96 @@ describe('apiFetch', () => {
   });
 });
 
+describe('error handling', () => {
+  beforeEach(() => {
+    setAdminToken('admin-token');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('throws a per-endpoint message for a failed read, without touching the token', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(500, { error: 'boom' })));
+
+    await expect(fetchProviders()).rejects.toThrow('Failed to fetch providers');
+    expect(getAdminToken()).toBe('admin-token');
+  });
+
+  it('surfaces the server message from a failed mutation', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(400, { error: 'spec_yaml is invalid' })));
+
+    await expect(saveProvider('bad')).rejects.toThrow('spec_yaml is invalid');
+  });
+
+  it('falls back to a generic message when the error body is not JSON', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>oops</html>', { status: 502 })));
+
+    await expect(saveProvider('bad')).rejects.toThrow('Failed to save provider');
+  });
+
+  it('propagates network failures unchanged', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    await expect(fetchStats()).rejects.toThrow('Failed to fetch');
+  });
+
+  it('sends mutations as JSON with the bearer header', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await addKey({ provider_id: 'p', key_name: 'k', api_key: 'sk-x' });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers);
+    expect(url).toBe('/api/keys');
+    expect(init.method).toBe('POST');
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(headers.get('Authorization')).toBe('Bearer admin-token');
+    expect(JSON.parse(String(init.body))).toEqual({ provider_id: 'p', key_name: 'k', api_key: 'sk-x' });
+  });
+
+  it('treats a 401 on a mutation as an auth failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(401, { error: 'Token expired' })));
+
+    await expect(addKey({ provider_id: 'p', key_name: 'k', api_key: 'sk-x' })).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(getAdminToken()).toBe('');
+  });
+
+  it('returns the success flag from delete endpoints', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(200, { success: true }))
+        .mockResolvedValueOnce(jsonResponse(200, { success: false }))
+    );
+
+    await expect(deleteGatewayKey('a')).resolves.toBe(true);
+    await expect(deleteGatewayKey('b')).resolves.toBe(false);
+  });
+
+  it('builds query strings for filters and pool scoping', async () => {
+    // A fresh Response per call: a single instance's body can only be read once.
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(200, [])));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchLogs({ status: 'error', endpoint: 'embeddings', limit: 25 });
+    await fetchHistory('fast', 50);
+    await clearHistory('slow pool');
+
+    const urls = fetchMock.mock.calls.map((call) => call[0] as string);
+    expect(urls[0]).toBe('/api/logs?status=error&endpoint=embeddings&limit=25');
+    expect(urls[1]).toBe('/api/history?pool=fast&limit=50');
+    expect(urls[2]).toBe('/api/history?pool=slow%20pool');
+  });
+});
+
 describe('errorMessage', () => {
   it('unwraps Error, string and unknown values', () => {
     expect(errorMessage(new Error('boom'))).toBe('boom');
     expect(errorMessage('plain')).toBe('plain');
+    expect(errorMessage('')).toBe('Something went wrong');
     expect(errorMessage(undefined)).toBe('Something went wrong');
   });
 });
