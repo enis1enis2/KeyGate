@@ -77,7 +77,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const applyPreset = (p: ProviderPreset) => {
+  // Hoisted so the mount effect below can call it without touching a `const` that is still
+  // in its temporal dead zone when the rule evaluates the closure.
+  function applyPreset(p: ProviderPreset) {
     setQaPreset(p.id);
     setQaName(p.label);
     setQaBaseUrl(p.defaultBase);
@@ -87,7 +89,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ providers, onRefresh
     setQaDetected('');
     setQaWarnings([]);
     setQaResult(null);
-  };
+  }
 
   const handlePresetChange = (id: string) => {
     const preset = presets.find((p) => p.id === id);
