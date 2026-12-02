@@ -308,11 +308,14 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
       const startTime = Date.now();
       let res: Response;
       try {
+        // Redirects are not followed: the runner reports the response the provider actually
+        // returned, and following a 3xx would mask a misconfigured base URL (or an SSRF hop).
         res = await fetch(targetUrl, {
           method: prepared.method,
           headers: prepared.headers,
           body: prepared.body,
           signal: controller.signal,
+          redirect: 'manual',
         });
       } finally {
         clearTimeout(timer);
