@@ -35,9 +35,25 @@ export const PricingTab: React.FC<PricingTabProps> = ({ providers, onRefresh }) 
     }
   };
 
+  // The mount load cannot reuse `load`: calling it here would set `isLoading` synchronously from
+  // the effect (a cascading render, and what the lint rule forbids). `isLoading` already starts
+  // true, so the effect only writes state from the promise callbacks, and a cancellation guard
+  // keeps a late response from updating an unmounted screen.
   useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let cancelled = false;
+    fetchPricing()
+      .then((data) => {
+        if (!cancelled) setRows(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setStatusMsg(`Error: ${errorMessage(err)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleSave = async () => {
