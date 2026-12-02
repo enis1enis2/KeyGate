@@ -27,6 +27,7 @@ test-results/
 playwright-report/
 blob-report/
 audit-artifacts/
+.tmp_hapkg/
 
 # Python bytecode (Home Assistant integration)
 __pycache__/
