@@ -1197,8 +1197,11 @@ analysis and 7 findings. All 7 were fixed in source. Moving the two request-forg
 lines made CodeQL re-report each flow as a new alert (#8–#11), and the DECISION 17 hardening that
 moved the passthrough sink added #12; source comments in the form
 `// codeql[js/request-forgery]` are **not** honoured by code scanning in this setup (verified: the
-alert moved with the sink line and stayed open), so those two flows are dismissed as accepted risk
-rather than silently suppressed.
+alert moved with the sink line and stayed open). The passthrough flow (#12) is now additionally
+carried as a **CodeQL model pack** under `.github/codeql/extensions/keygate-javascript/` that
+declares `resolvePassthroughTarget`'s return value a `request-forgery` barrier, so re-analyses
+recognise the host/protocol constraint on merit instead of relying on the manual dismissal. The
+quick-add probe (#5) keeps its manual dismissal because its target is genuinely admin-supplied.
 
 | # | Severity | Rule | Location | Cause | Remediation | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -1210,7 +1213,7 @@ rather than silently suppressed.
 | 6 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:154` | The passthrough `fetch` uses a URL derived from the client path plus provider auth templating | The client path is constrained to the admin-configured provider base, and the final URL is re-parsed after `applyAuth` to assert protocol, origin and base-path prefix before the fetch | **Dismissed — accepted risk** |
 | 7 | high | `js/incomplete-multi-character-sanitization` | `backend/src/engine/search.ts:112` | `stripHtml` decoded entities *after* `replace(/<[^>]*>/g, '')`, so `&lt;script&gt;` could be reconstituted into a tag | Entities are decoded first and tags are removed by a linear `indexOf` scanner in one pass; regression test asserts an entity-encoded `<script>` cannot survive | **Fixed** |
 | 8–11 | critical | `js/request-forgery` | `quick-add.ts:291`, `passthrough.ts:181` | Re-reports of #5/#6 after the sink lines moved during remediation | Same controls as #5/#6; #10/#11 closed as fixed by the re-analysis, #8/#9 dismissed | **Closed (2) / dismissed (2)** |
-  | 12 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:241` | Third re-report of the passthrough flow: the DECISION 17 hardening moved the sink from line 181 to 241 | Same controls as #6, plus the opt-in egress policy that vets every provider URL (`KEYGATE_EGRESS_POLICY`; `no-private`/`allowlist` block private and unlisted targets) and a closed redirect hop — the passthrough `fetch` sets `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed (regression test: `backend/tests/security.test.ts` block F) | **Dismissed — accepted risk** |
+  | 12 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:241` | Third re-report of the passthrough flow: the DECISION 17 hardening moved the sink from line 181 to 241 | Same controls as #6, plus the opt-in egress policy that vets every provider URL (`KEYGATE_EGRESS_POLICY`; `no-private`/`allowlist` block private and unlisted targets) and a closed redirect hop — the passthrough `fetch` sets `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed (regression test: `backend/tests/security.test.ts` block F). Now also modelled on merit: `.github/codeql/extensions/keygate-javascript/` declares `resolvePassthroughTarget`'s return value a `request-forgery` barrier, so re-analyses recognise the host/protocol constraint instead of re-raising the flow | **Dismissed — accepted risk (manual) + on-merit model** |
 
 Dismissal reason on #8/#9 (and, since 2026-12-02, #12): `won't fix`, with this comment recorded on the alert:
 

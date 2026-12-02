@@ -1,0 +1,10 @@
+extensions:
+  - addsTo:
+      pack: codeql/javascript-all
+      extensible: barrierModel
+    data:
+      # resolvePassthroughTarget returns a URL string only when the client-supplied
+      # path stays inside the admin-configured provider base (origin + base path,
+      # no dot segments). Its return value is therefore a sanitized request-forgery
+      # value: the host/protocol cannot be influenced by the caller.
+      - ["file:backend/src/routes/passthrough.ts", "Member[resolvePassthroughTarget].ReturnValue", "request-forgery"]
