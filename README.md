@@ -14,7 +14,7 @@
   <a href="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/enis1enis2/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/enis1enis2/KeyGate" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/enis1enis2/KeyGate" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=node.js&logoColor=white" alt="Node.js 20 or newer">
+  <img src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node.js 22 or newer">
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker ready"></a>
 </p>
 
@@ -228,7 +228,7 @@ KeyGate speaks the OpenAI protocol, so any client that accepts a custom base URL
 
 ### Requirements
 
-- Node.js 20 or newer (CI runs 22; the container image ships 26)
+- Node.js 22 or newer (CI tests 22 and 26; the container image ships 26)
 - npm 10 or newer
 
 ```bash
