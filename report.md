@@ -1189,12 +1189,13 @@ No alert is open. The repository stores no provider key: upstream credentials ar
 AES-256-GCM at rest and the only secrets in CI come from `secrets.*`. If an alert ever appears, the
 response is rotate → revoke → clean history → record, per `memory-bank/runbook.md`.
 
-### 10.3 Code scanning (CodeQL) — 11 alert records, 0 open
+### 10.3 Code scanning (CodeQL) — 12 alert records, 0 open (9 fixed, 3 dismissed as accepted risk)
 
 Code scanning had never run, so the alerts endpoint returned `404 no analysis found`. `.github/workflows/codeql.yml`
 was added (push to `main`, pull requests, weekly, `build-mode: none`), which produced the first
 analysis and 7 findings. All 7 were fixed in source. Moving the two request-forgery sinks by a few
-lines made CodeQL re-report each flow as a new alert (#8–#11); source comments in the form
+lines made CodeQL re-report each flow as a new alert (#8–#11), and the DECISION 17 hardening that
+moved the passthrough sink added #12; source comments in the form
 `// codeql[js/request-forgery]` are **not** honoured by code scanning in this setup (verified: the
 alert moved with the sink line and stayed open), so those two flows are dismissed as accepted risk
 rather than silently suppressed.
@@ -1209,21 +1210,65 @@ rather than silently suppressed.
 | 6 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:154` | The passthrough `fetch` uses a URL derived from the client path plus provider auth templating | The client path is constrained to the admin-configured provider base, and the final URL is re-parsed after `applyAuth` to assert protocol, origin and base-path prefix before the fetch | **Dismissed — accepted risk** |
 | 7 | high | `js/incomplete-multi-character-sanitization` | `backend/src/engine/search.ts:112` | `stripHtml` decoded entities *after* `replace(/<[^>]*>/g, '')`, so `&lt;script&gt;` could be reconstituted into a tag | Entities are decoded first and tags are removed by a linear `indexOf` scanner in one pass; regression test asserts an entity-encoded `<script>` cannot survive | **Fixed** |
 | 8–11 | critical | `js/request-forgery` | `quick-add.ts:291`, `passthrough.ts:181` | Re-reports of #5/#6 after the sink lines moved during remediation | Same controls as #5/#6; #10/#11 closed as fixed by the re-analysis, #8/#9 dismissed | **Closed (2) / dismissed (2)** |
+  | 12 | critical | `js/request-forgery` | `backend/src/routes/passthrough.ts:241` | Third re-report of the passthrough flow: the DECISION 17 hardening moved the sink from line 181 to 241 | Same controls as #6, plus the opt-in egress policy that vets every provider URL (`KEYGATE_EGRESS_POLICY`; `no-private`/`allowlist` block private and unlisted targets) and a closed redirect hop — the passthrough `fetch` sets `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed (regression test: `backend/tests/security.test.ts` block F) | **Dismissed — accepted risk** |
 
-Dismissal reason on #8/#9: `won't fix`, with this comment recorded on the alert:
+Dismissal reason on #8/#9 (and, since 2026-12-02, #12): `won't fix`, with this comment recorded on the alert:
 
 > By design: the upstream host is the admin-configured provider base, not untrusted input. Clients
 > only choose a path inside that base; non-HTTP schemes, embedded credentials and metadata hosts are
 > rejected. An allowlist would break LAN/self-hosted use. See report.md 10.3.
 
-This is an accepted design risk, not a claim that the data flow is absent. Compensating controls:
-provider base URLs are set by authenticated admins only, the client path cannot change host,
-protocol or escape the base path, upstream keys are encrypted at rest, and every proxied call is
-recorded in the request log. If KeyGate is ever exposed to untrusted admin accounts, add a
-configurable egress allowlist (and a private-IP block behind a feature flag) before that happens.
+#12 (same flow, re-reported at `passthrough.ts:241`) was dismissed on 2026-12-02 with the same
+reason and a 280-character variant of that comment, extended with: "Protocol, origin and base path
+are re-checked after auth templating, and redirects are no longer followed (`redirect: 'manual'`;
+`security.test.ts` block F)." The alert record reports `state: dismissed`,
+`dismissed_reason: won't fix`, dismissed by the repository owner.
+
+This is an accepted design risk, not a claim that the data flow is absent. Compensating controls,
+in the order they apply:
+
+1. **Admin-only targets.** Provider base URLs are set by authenticated admins; the client path
+   cannot change host, protocol or escape the base path; upstream keys are encrypted at rest; and
+   every proxied call is recorded in the request log.
+2. **Egress policy on every provider fetch.** `backend/src/engine/egress.ts` inspects the final URL
+   before each outbound `fetch`: the chat proxy (`engine/proxy.ts`), the failover router
+   (`engine/router.ts`), `/v1/passthrough` (`routes/passthrough.ts`) and the Quick-Add scanner and
+   live spec tester (`engine/quick-add.ts` — `validatedProbeUrl`). The mode comes from
+   `KEYGATE_EGRESS_POLICY`:
+
+   | Mode | Behaviour |
+   | :--- | :--- |
+   | `any` (default) | Any `http`/`https` host. This is the default because Ollama, LM Studio, llama.cpp and vLLM on localhost or the LAN are first-class supported providers; refusing private space by default would break the most common self-hosted deployment. Non-HTTP(S) schemes are still refused. |
+   | `no-private` | Refuses loopback (`127.0.0.0/8`, `::1`), RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`), link-local (`169.254/16`, `fe80::/10`), multicast, unique-local (`fc00::/7`), reserved IPv4 space (`0/8`, `192.0.0/24`, `198.18/15`, `240/4`), `localhost` and `*.localhost`, and the cloud metadata names (`metadata`, `metadata.google.internal`, `instance-data`, `instance-data.ec2.internal`). IPv4-mapped IPv6 literals are judged as the IPv4 they carry, so `::ffff:127.0.0.1` cannot sidestep the IPv4 table. |
+   | `allowlist` | Only hosts named in `KEYGATE_EGRESS_ALLOWLIST` may be reached — entries are `host`, `host:port` or `*.suffix` (subdomains of the suffix, not the suffix itself), and an entry with no port matches the scheme's implicit 80/443. |
+
+   An unrecognised value, or `allowlist` with an empty list, **fails at boot** rather than silently
+   narrowing or widening egress. `/v1/passthrough` answers a refused target with `403` and code
+   `egress_blocked`; the other call sites surface the refusal inside their existing network-error
+   handling. Nine regression tests in `backend/tests/egress.test.ts` cover the address tables, the
+   metadata names, IPv4-mapped forms and allowlist port/wildcard matching.
+
+   This is a policy check, **not a resolver**: it judges the literal host in the URL, so a name that
+   resolves to a private address is not caught, and DNS rebinding is out of scope by design. An
+   operator who needs the target set closed against rebinding pairs `allowlist` with a resolving
+   egress firewall.
+3. **Closed redirects where the client influences the target.** The passthrough `fetch` sets
+   `redirect: 'manual'`, so a provider 3xx is relayed to the caller instead of being followed, and
+   the Quick-Add probe and live spec tester do not follow redirects either — a hop the policy never
+   vetted cannot be reached.
+
+If KeyGate is ever exposed to untrusted admin accounts, `KEYGATE_EGRESS_POLICY=no-private` (or
+`allowlist`, for a fixed provider set) is the setting to use; it already exists, so this no longer
+requires a code change.
+
+The table records each alert's status at audit time. The API now reports #5 and #6 as `fixed` —
+re-analyses after the remediation stopped flagging those flows — while #8, #9 and #12 remain
+`dismissed` with reason `won't fix`; no alert is open.
 
 Verification: `npm run typecheck`, `npm run lint` and `npm test` (141 tests) pass in `backend/`.
-The alerts endpoint reports **0 open** as of `358b798`; `v0.1.4` was published by the auto-release
+The alerts endpoint reported **0 open** as of `358b798` (that was before #12); as of 2026-12-02 it
+reports **12 records, 0 open** — 9 fixed, 3 dismissed as accepted risk (#8, #9, #12). `v0.1.4` was
+published by the auto-release
 workflow from the same commit. The workflow also runs weekly so a new query pack reports without a
 code change.
 
@@ -1352,8 +1397,12 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 ### 12.5 Standing risks (unchanged, accepted)
 
 - **SSRF sinks** (`quick-add` probe, passthrough): admin-configured provider base URLs only; CodeQL
-  #8/#9 dismissed with the recorded rationale in §10.3. Adding an egress allowlist is the next step
-  if untrusted admins ever exist.
+  #8/#9/#12 dismissed with the recorded rationale in §10.3. The merged egress policy
+  (`KEYGATE_EGRESS_POLICY`, §10.3) is the standing control: `any` by default so localhost/LAN
+  providers keep working, `no-private` to block loopback/RFC 1918/CGNAT/link-local/ULA/metadata
+  literals, `allowlist` to permit only named hosts. It is a literal-target check, not a resolver, so
+  it does not stop DNS rebinding on its own; redirects are not followed by the passthrough, the
+  quick-add probe or the provider test runner.
 - **Frontend coverage** stays low (11.51 %) because the tab screens have no tests; the ratchet prevents
   regression but does not pretend the UI is covered.
 - **CSP** allows `style-src 'unsafe-inline'` for the Tailwind/React inline styles; script and connect
