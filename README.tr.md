@@ -279,9 +279,10 @@ VITE_DEMO=1 VITE_BASE=/KeyGate/ npm run build:demo   # frontend/dist içine yaza
 npx serve dist -l 4173                               # http://127.0.0.1:4173/
 ```
 
-`VITE_DEMO=1` (veya URL'ye `?demo` eklemek) `/api` ve `/v1` isteklerini tohumlanmış bellekten
-yanıtlayan bir `fetch` araya giricisi kurar. Arka uca bağlanılmaz, tüm değerler kurgusaldır ve
-sayfa yenilendiğinde durum sıfırlanır. Normal `npm run build` değişmez ve `backend/public` içine
+`VITE_DEMO=1` `/api` ve `/v1` isteklerini tohumlanmış bellekten yanıtlayan bir `fetch` araya
+giricisi kurar. Arka uca bağlanılmaz, tüm değerler kurgusaldır ve sayfa yenilendiğinde durum
+sıfırlanır. Normal derlemede araya girici etkisizdir; `?demo` kısayolu yalnızca Vite geliştirme
+sunucusunda (`npm run dev`) çalışır, yani yayınlanan konsol URL ile demo moduna alınamaz. Normal `npm run build` değişmez ve `backend/public` içine
 yazar. Üretim ve demo aynı kabuğu kullanır: masaüstünde 256 px sabit kenar çubuğu, 1024 px altında
 kalıcı (modal) çekmece.
 

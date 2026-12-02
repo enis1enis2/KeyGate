@@ -276,9 +276,10 @@ VITE_DEMO=1 VITE_BASE=/KeyGate/ npm run build:demo   # writes frontend/dist
 npx serve dist -l 4173                               # http://127.0.0.1:4173/
 ```
 
-`VITE_DEMO=1` (or adding `?demo` to the URL) installs a `fetch` interceptor that answers `/api`
-and `/v1` from seeded memory. No backend is contacted, every value is fictional, and a reload
-resets the state. The normal `npm run build` is unchanged and still writes `backend/public`.
+`VITE_DEMO=1` installs a `fetch` interceptor that answers `/api` and `/v1` from seeded memory.
+No backend is contacted, every value is fictional, and a reload resets the state. In a normal
+build the interceptor is inert; the `?demo` shortcut is honoured only by the Vite dev server
+(`npm run dev`), so a deployed console cannot be switched into demo mode by URL. The normal `npm run build` is unchanged and still writes `backend/public`.
 Production and the demo share the same shell: a fixed 256 px sidebar on desktop and a modal
 drawer below 1024 px.
 

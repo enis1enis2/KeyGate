@@ -82,7 +82,7 @@ This document summarizes key architectural and technical judgment calls made whi
   - `KEYGATE_ADMIN_TOKEN` guards every `/api/*` route and `/metrics` via a Fastify `onRequest` hook registered before routes; comparison uses SHA-256 digests + `crypto.timingSafeEqual` to avoid length/timing leaks.
   - `KEYGATE_MASTER_KEY` and `KEYGATE_ADMIN_TOKEN` are mandatory whenever `NODE_ENV=production`; KeyGate refuses to boot otherwise. Development fallbacks emit a startup warning.
   - CORS emits headers only for origins in `CORS_ORIGINS`; an empty value means same-origin only, which is the safe default for a self-hosted single-container deployment.
-  - The SPA stores the admin token in `localStorage` and signs out automatically on `401` (`keygate:unauthorized` event).
+  - The SPA stores the admin token in `sessionStorage` and signs out automatically on `401` (`keygate:unauthorized` event).
 
 ---
 

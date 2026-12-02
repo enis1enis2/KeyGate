@@ -856,7 +856,7 @@ of the remediation is still open. No finding remains Partial.
 | **H-4** | No request validation for caps | **Fixed** | `backend/src/routes/schemas.ts` + JSON Schemas in `keys.ts`, `gateway-keys.ts`, `aliases.ts`, `providers.ts`, `pricing.ts`. Tests assert non-numeric/negative caps → `400` and numeric strings are coerced (`tests/validation.test.ts`). |
 | **M-1** | Missing security headers / CSP | **Fixed** | `backend/src/server.ts` `onSend` hook emits CSP, `nosniff`, `DENY`, `no-referrer`, COOP/CORP, permissions policy, and HSTS on HTTPS. Test asserts the headers on `/healthz`. |
 | **M-2** | Admin token and gateway key in `localStorage` | **Fixed** | `frontend/src/api.ts:48-60` and `PlaygroundTab.tsx` use `sessionStorage`; README updated. |
-| **M-3** | Passthrough forwards cookies/proxy headers | **Fixed** | Covered by the H-1 rewrite: only `accept*`, `content-type`, `idempotency-key`, `user-agent` and vendor prefixes are forwarded, and provider auth/static headers are applied last. |
+| **M-3** | Passthrough forwards cookies/proxy headers | **Fixed** | `backend/src/routes/passthrough.ts` now allowlists request headers (`FORWARDED_REQUEST_HEADERS` + `openai-`/`anthropic-` prefixes: `accept*`, `content-type`, conditional reads, provider-version headers) and response headers (`FORWARDED_RESPONSE_HEADERS` + `x-ratelimit-`/vendor prefixes), so `Cookie`, `Forwarded`/`X-Forwarded-*`, `X-Real-IP`, `Proxy-Authorization`, arbitrary client headers and upstream `Set-Cookie` never cross the proxy. Provider auth/static headers are applied last by `applyAuth`. Regression tests: `backend/tests/security.test.ts` §F. |
 | **M-4** | Unconditional plaintext history | **Fixed** | `recordChatHistory` early-returns unless `CONFIG.historyEnabled`; `HISTORY_ENABLED=false` documented in README/`.env.example`. |
 | **M-5** | Rate limiting keys on the socket IP | **Fixed** | `TRUST_PROXY` parsed in `config.ts` and passed to Fastify `trustProxy` in `server.ts`; documented for Traefik/Nginx/Cloudflare deployments. |
 | **M-6** | `KEYGATE_REQUIRE_AUTH=false` opens the proxy | **Fixed** | Production startup now throws in `config.ts` when auth is disabled; the variable remains available for local debugging only. |
@@ -1238,3 +1238,117 @@ projects. The gap is that controls are applied **where they were written**, not 
 
 Fix H-1 through H-4 and M-1/M-2, and this becomes a gateway I would happily expose to the internet.
 Ship it as-is to a shared network and the first person to read the README will own it.
+
+---
+
+## 12. Re-audit — 1–2 December 2026
+
+**Commit audited:** `9a0918c` (`feat(frontend): replace top nav with grouped sidebar shell`), plus the
+working-tree changes listed in §12.2. **Previous audit:** `0b9efbe`, 29 `main` commits earlier.
+**Method:** the same three-way cross-check as §3 — read the code, grep for the missing control, and
+exercise the suite — applied to everything that changed since the previous audit. Each §5A row was
+re-checked against the **current source**, not against the commit that claimed the fix. That is how
+R-1 was found.
+
+### 12.1 Result
+
+| Area | At `0b9efbe` | At `9a0918c` (after this re-audit) |
+|---|---|---|
+| Backend tests | 82 | **143 passed** (16 files), coverage 65.63 / 56.11 / 70.97 / 67.12 |
+| Frontend tests | 0 | **26 passed** (5 files), coverage 11.51 / 9.41 / 10.92 / 11.49 |
+| `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
+| Dependabot open (GitHub) | 29 open | **1 open → fixed in this change** (`minimatch`, #31) |
+| Code scanning open | 404 (never ran) | **0 open** (CodeQL on every push + weekly) |
+| Secret scanning open | 0 | **0** |
+| Committed build artifacts | none | **5 committed `.pyc` files → untracked in this change** |
+| Local tooling | XERJ index node + 2 GB of index data | **removed** (binary, data, state, `PATH` entry) |
+
+### 12.2 Findings and remediation
+
+#### R-1 — HIGH — M-3 was reported fixed, but passthrough still forwarded every client header
+
+The previous report marked M-3 fixed with an allowlist that did not exist. The code stripped only
+`host`, `authorization`, `content-length` and hop-by-hop headers, so `Cookie`, `Forwarded`,
+`X-Forwarded-For`, `X-Real-IP`, `Proxy-Authorization`, `CF-Connecting-IP` and any client-chosen
+header crossed the proxy into `api.openai.com`/`api.anthropic.com`/etc.; upstream `Set-Cookie` was
+relayed back to the gateway origin.
+
+**Impact.** Session cookies for the gateway origin leak to third parties, internal topology is
+disclosed, and an upstream can set cookies on the console's origin. Directly exploitable by any
+holder of a gateway key, and by an operator clicking a link that hits passthrough.
+
+**Fix.** `backend/src/routes/passthrough.ts:21-56` now allowlists both directions:
+`FORWARDED_REQUEST_HEADERS` (`accept*`, `content-type`, `idempotency-key`, `user-agent`, conditional
+reads, `openai-*`/`anthropic-*` version headers) and `FORWARDED_RESPONSE_HEADERS` (JSON/stream
+framing, caching/range, `retry-after`, `x-request-id`, `x-ratelimit-*`, vendor prefixes). Everything
+else is dropped before `applyAuth` adds the provider credential server-side.
+
+**Regression tests.** `backend/tests/security.test.ts:454` sends cookies/proxy headers and asserts the
+mock upstream never sees them while `openai-beta`/`accept` still arrive, and asserts `Set-Cookie` and
+an unlisted upstream header never reach the client.
+
+#### R-2 — MEDIUM — Open Dependabot alert #31 (`minimatch` memory exhaustion)
+
+`minimatch` 11.0.3–11.0.7 (via `@fastify/static` → `glob`) retained large pattern expansions and could
+exhaust memory. `overrides.minimatch` is now `^11.0.10` and `overrides.glob` `^14.0.7`; both
+workspaces report **0 vulnerabilities** and the patched versions resolve in the tree
+(`minimatch@11.0.10`, `glob@14.0.7`). GitHub re-evaluates the alert on the next dependency-graph scan.
+
+#### R-3 — MEDIUM — `?demo` turned the production console into the mock console
+
+`frontend/src/demo/mode.ts` enabled demo mode for **any** build when the URL contained `?demo`. On a
+real deployment that replaced every `/api` and `/v1` call with the seeded mock and overwrote the tab's
+admin token with `keygate-demo`, so a crafted link could show an operator fabricated keys, budgets and
+logs (and break that tab's session). Fix: `?demo` is now honoured only when `import.meta.env.DEV`;
+the Pages demo keeps working through its build-time `VITE_DEMO=1`. Documented in `README.md`,
+`README.tr.md` and `memory-bank/runbook.md`.
+
+#### R-4 — LOW — Python bytecode committed to the repository
+
+`homeassistant/custom_components/keygate/__pycache__/*.pyc` (5 files, ~109 kB) were committed with the
+HA integration and are regenerated on every run, producing noisy diffs and leaking local Python
+paths. Fix: removed from the index, deleted on disk, and `__pycache__/` + `*.pyc` added to
+`.gitignore`.
+
+#### R-5 — LOW — Documentation drift after M-2
+
+`DECISIONS.md:85` still claimed the admin token lives in `localStorage`; the code uses
+`sessionStorage` (`frontend/src/api.ts`). Corrected, together with the stale test counts in
+`BLOCKERS.md` (138/17 → 143/26).
+
+### 12.3 XERJ removal
+
+XERJ was local advisory tooling, never a runtime dependency. Removed completely: the two
+documentation sections (`memory-bank/tools.md`, `memory-bank/runbook.md`), the binary
+(`%LOCALAPPDATA%\Programs\xerj`), index data (`%USERPROFILE%\xerj-data`), state
+(`%LOCALAPPDATA%\xerj-state`), and the user `PATH` entry — ~2.0 GB freed. No repository file named
+XERJ existed, and a case-insensitive search over tracked and untracked sources now returns nothing.
+The reference-repository workflow it supported is unchanged; the repositories are still listed in
+`memory-bank/tools.md` for direct reading.
+
+### 12.4 Verification run (this working tree)
+
+| Check | Command | Result |
+|---|---|---|
+| Backend types | `backend/npm run typecheck` | pass (`tsc --noEmit` + test project) |
+| Backend lint | `backend/npm run lint` | pass (`oxlint src tests`) |
+| Backend tests | `backend/npm run test:coverage` | **143 passed**, 16 files, 65.63 / 56.11 / 70.97 / 67.12 |
+| Backend build | `backend/npm run build` | pass |
+| Backend audit | `backend/npm audit --audit-level=high` | **0 vulnerabilities** |
+| Frontend lint | `frontend/npm run lint` | pass |
+| Frontend build | `frontend/npm run build` | pass, `index-Bb65cDeD.js` 409.52 kB (110.88 kB gzip) |
+| Frontend tests | `frontend/npm run test:coverage` | **26 passed**, 5 files, 11.51 / 9.41 / 10.92 / 11.49 |
+| Home Assistant | `python -m compileall homeassistant/custom_components/keygate` | pass |
+| XERJ residue | `Get-Command xerj`, disk, `PATH`, registry, repo grep | none |
+
+### 12.5 Standing risks (unchanged, accepted)
+
+- **SSRF sinks** (`quick-add` probe, passthrough): admin-configured provider base URLs only; CodeQL
+  #8/#9 dismissed with the recorded rationale in §10.3. Adding an egress allowlist is the next step
+  if untrusted admins ever exist.
+- **Frontend coverage** stays low (11.51 %) because the tab screens have no tests; the ratchet prevents
+  regression but does not pretend the UI is covered.
+- **CSP** allows `style-src 'unsafe-inline'` for the Tailwind/React inline styles; script and connect
+  sources remain `'self'`.
+- **Home Assistant** integration is reviewed statically and compiled; it is not exercised inside a
+  live HA instance by this re-audit (the earlier hardware run covered the flow).

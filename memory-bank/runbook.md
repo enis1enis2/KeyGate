@@ -72,7 +72,7 @@ Treat as an incident, not a chore.
 2. Stale data: the demo is intentionally reset on reload; a hard reload
    (Ctrl+F5) discards any keys or pricing rows created in the session.
 3. Network panel shows `/api/*` or `/v1/*` requests: the mock did not install.
-   Confirm the build ran with `VITE_DEMO=1` (or open the URL with `?demo`).
+   Confirm the build ran with `VITE_DEMO=1` (`?demo` only works under `npm run dev`).
 4. Console shows 404s for an old hashed bundle: Pages is serving a cached
    `index.html`; wait for propagation or append `?v=2`.
 
@@ -133,15 +133,6 @@ Treat as an incident, not a chore.
 3. When it reports zero old rows, remove `KEYGATE_MASTER_KEY_PREVIOUS` and
    restart again.
 4. Back up the database first; a lost master key cannot be recovered.
-
-## XERJ index fails
-
-| Message | Action |
-| :--- | :--- |
-| `document is at least 8388611 bytes` | `--max-file-mb 4` and re-run |
-| `legacy nonempty plan cannot become generation authority` | new `--prefix` + new `--state-dir` |
-| `EADDRINUSE 9200` | an XERJ node is already running; use it or stop that PID |
-| empty search results | `xerj autoindex map` — confirm prefix and document count |
 
 ## Port already in use locally
 
