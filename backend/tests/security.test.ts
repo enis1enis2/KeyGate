@@ -26,6 +26,10 @@ import type { ProviderSpec } from '../src/types/index.js';
 //  D. passthrough must honor gateway-key pool scope
 //  E. client-supplied x-trace-id must be validated and metering updates scoped by key
 
+// Set by the redirect block: where the mock upstream's /v1/redirect points. A gateway that follows
+// redirects would fetch from here, which the test treats as an SSRF.
+let redirectTargetUrl = '';
+
 const PROVIDER_ID = 'sec-upstream';
 const OTHER_PROVIDER_ID = 'sec-unrelated';
 const KEY_ID = 'sec-key-a';
@@ -149,6 +153,12 @@ function createMockServer(): http.Server {
       }
       if (pathname === '/v1/chat/completions' && req.method === 'POST') {
         // Handled above, kept for clarity
+      }
+      // Redirect-based SSRF probe: a client-chosen path that answers 3xx to another host.
+      if (pathname === '/v1/redirect') {
+        res.writeHead(302, { Location: redirectTargetUrl });
+        res.end();
+        return;
       }
       json(res, 404, { error: { message: `unhandled ${pathname}` } });
     });
@@ -671,5 +681,54 @@ describe('audit-2026-12 regressions', () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error?: { code?: string } };
     expect(body.error?.code).toBe('missing_required_fields');
+  });
+});
+
+// ---------------------------------------------------------------------
+// F. Passthrough must not follow upstream redirects (redirect-based SSRF)
+// ---------------------------------------------------------------------
+describe('passthrough does not follow upstream redirects', () => {
+  // Stands in for a cloud metadata endpoint / internal service: whatever answers here was reached
+  // by the gateway itself, not by the test client.
+  let internalTarget: http.Server;
+  let internalUrl = '';
+  let internalHits = 0;
+
+  beforeAll(async () => {
+    internalTarget = http.createServer((_req, res) => {
+      internalHits += 1;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('169.254.169.254 credentials');
+    });
+    await new Promise<void>((resolve) => internalTarget.listen(0, '127.0.0.1', () => resolve()));
+    const port = (internalTarget.address() as AddressInfo).port;
+    internalUrl = `http://127.0.0.1:${port}/latest/meta-data/`;
+    redirectTargetUrl = internalUrl;
+  });
+
+  afterAll(async () => {
+    redirectTargetUrl = '';
+    await new Promise<void>((resolve) => internalTarget.close(() => resolve()));
+  });
+
+  it('relays the 3xx to the caller instead of fetching the redirect target', async () => {
+    const res = await fetch(`http://127.0.0.1:${appPort}/v1/passthrough/${PROVIDER_ID}/redirect`, {
+      headers: { Authorization: `Bearer ${fullToken}` },
+      // The test client must not follow it either, or the assertion below proves nothing.
+      redirect: 'manual',
+    });
+
+    expect(res.status).toBe(302);
+    // The provider was asked for the client-chosen path...
+    expect(mockPaths).toContain('/v1/redirect');
+    // ...and the redirect target was never contacted by the gateway.
+    expect(internalHits).toBe(0);
+    expect(res.headers.get('location')).toBe(internalUrl);
+  });
+
+  it('records the relayed status in the request log', async () => {
+    const latest = RequestLogRepo.getRecent(1)[0];
+    expect(latest.status_code).toBe(302);
+    expect(latest.endpoint).toBe('passthrough');
   });
 });
