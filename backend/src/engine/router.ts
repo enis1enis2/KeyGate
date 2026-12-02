@@ -4,6 +4,7 @@ import { ApiKeyRepo, RequestLogRepo } from '../db/index.js';
 import { decryptSecret } from '../crypto.js';
 import { TemplateMapper } from './mapper.js';
 import { CircuitBreakerManager } from './circuit-breaker.js';
+import { assertEgressAllowed } from './egress.js';
 import { classifyError, type ClassifiedError } from './error-classifier.js';
 import { computeCost } from './pricing.js';
 import { toErrorInfo } from '../errors.js';
@@ -244,6 +245,7 @@ export class SmartRouter {
     let upstreamRes: Response;
 
     try {
+      assertEgressAllowed(prepared.url);
       upstreamRes = await fetch(prepared.url, {
         method: prepared.method,
         headers: prepared.headers,
