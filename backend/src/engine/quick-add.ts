@@ -288,6 +288,8 @@ async function fetchWithTimeout(url: string, apiKey: string | undefined, method:
     // The target is an admin-supplied provider base URL being probed by the Quick-Add
     // scanner, not data from an untrusted caller; validatedProbeUrl restricts the scheme,
     // credentials and metadata hosts above. Accepted risk — see report.md §10.3.
+    // Redirects are not followed: validatedProbeUrl only vets the first hop, and a probe that
+    // silently lands on a redirected host would hide both the real endpoint and any SSRF.
     return await fetch(target, {
       method,
       headers: {
@@ -295,6 +297,7 @@ async function fetchWithTimeout(url: string, apiKey: string | undefined, method:
         Accept: 'application/json',
       },
       signal: controller.signal,
+      redirect: 'manual',
     });
   } finally {
     clearTimeout(timer);

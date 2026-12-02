@@ -863,6 +863,9 @@ async function dispatchAttempt(
   let upstream: Response;
 
   try {
+    // Redirects stay enabled here on purpose: the URL comes from the provider spec (never from the
+    // client), and `/v1/files/{id}/content` and image endpoints legitimately redirect to provider
+    // storage. Client-influenced requests go through passthrough, which sets `redirect: 'manual'`.
     upstream = await fetch(url, {
       method: args.method,
       headers,

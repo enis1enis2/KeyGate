@@ -220,6 +220,13 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
         method: request.method,
         headers: authed.headers,
         signal: controller.signal,
+        // DECISION: Never follow upstream redirects here. The URL is built from the client's path,
+        // so a provider endpoint that answers 3xx could otherwise bounce the gateway — and the
+        // operator's network position — to any host it names (cloud metadata, internal services).
+        // `fetch` follows redirects by default and the origin/base-path check above only validates
+        // the first hop. The 3xx is relayed to the caller instead (`location` is in
+        // FORWARDED_RESPONSE_HEADERS), so a client that wants the redirect can follow it itself.
+        redirect: 'manual',
       };
 
       const upperMethod = request.method.toUpperCase();
@@ -236,8 +243,8 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // The client-controlled path was validated against the admin-configured provider
-      // origin immediately above; it cannot change host, protocol or escape the base path.
-      // Accepted risk — see report.md §10.3.
+      // origin immediately above; it cannot change host, protocol or escape the base path, and
+      // redirects are not followed (see `redirect` above). Accepted risk — see report.md §10.3.
       const upstreamRes = await fetch(upstreamUrl, fetchOpts);
       clearTimeout(timer);
       const latencyMs = Date.now() - startTime;
@@ -264,6 +271,7 @@ export const passthroughRoutes: FastifyPluginAsync = async (fastify) => {
         model: wildcard || 'passthrough',
         status: upstreamRes.ok ? 'success' : 'error',
         status_code: upstreamRes.status,
+        // A relayed 3xx (never followed) is not a key failure; the status code carries the detail.
         error_type: upstreamRes.ok ? null : upstreamRes.status === 429 ? 'rate_limit' : upstreamRes.status >= 500 ? 'retryable' : 'fatal',
         latency_ms: latencyMs,
         prompt_tokens: 0,
