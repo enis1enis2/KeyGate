@@ -66,6 +66,7 @@ treated with priority and are handled privately until a fix is shipped.
 - Request path normalization and guard comparison logic.
 - Pre-authentication body buffering checks.
 - Passthrough path confinement and pool scoping.
+- Outbound egress policy for provider fetches (`KEYGATE_EGRESS_POLICY`).
 - Client-supplied trace-id validation.
 - Response security headers and CSP.
 - Dependency supply-chain (npm packages, GitHub Actions).
@@ -90,6 +91,35 @@ treated with priority and are handled privately until a fix is shipped.
   (`KEYGATE_DB_PATH` pointing somewhere outside `data/`).
 - Gateways running without `KEYGATE_REQUIRE_AUTH=true` or without an admin token
   are development-only configurations; production deployments must have both set.
+
+## Outbound Egress Policy (SSRF)
+
+Every outbound provider fetch — the chat proxy, the failover router,
+`/v1/passthrough` and the Quick-Add scanner / Live Spec Tester — is checked
+against `KEYGATE_EGRESS_POLICY` by `backend/src/engine/egress.ts` before the
+request leaves the process.
+
+| Value | What it does |
+| :--- | :--- |
+| `any` (default) | Allows any `http`/`https` host. Localhost and LAN providers (Ollama, LM Studio, llama.cpp, vLLM) are supported deployments, so blocking private space by default would break them. Non-HTTP(S) schemes are still refused. |
+| `no-private` | Refuses loopback (`127.0.0.0/8`, `::1`), RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT (`100.64/10`), link-local (`169.254/16`, `fe80::/10`), multicast, unique-local (`fc00::/7`), other reserved IPv4 space (`0/8`, `192.0.0/24`, `198.18/15`, `240/4`), `localhost` and `*.localhost`, and the cloud metadata names (`metadata`, `metadata.google.internal`, `instance-data`, `instance-data.ec2.internal`). IPv4-mapped IPv6 literals are judged as the IPv4 they carry, so `::ffff:127.0.0.1` cannot sidestep the IPv4 table. |
+| `allowlist` | Only hosts named in `KEYGATE_EGRESS_ALLOWLIST` may be reached. Entries are `host`, `host:port` or `*.suffix` (subdomains of the suffix, not the suffix itself); an entry without a port matches the scheme's implicit 80/443. |
+
+An unrecognised value — or `allowlist` with an empty list — is a **boot failure**,
+not a silent fallback, so a typo cannot quietly widen or narrow egress.
+`/v1/passthrough` answers a refused target with `403` and code `egress_blocked`;
+the other call sites surface the refusal through their existing network-error
+handling. Refusal messages name the host and the setting, never the full URL
+(which may carry a provider key in its query string).
+
+**This is a policy check, not a resolver.** It judges the literal host in the
+URL: a name that resolves to a private address is not caught here, and DNS
+rebinding is out of scope by design. If the target set must be closed against
+rebinding, pair `allowlist` with an egress firewall that resolves.
+
+For deployments with untrusted admin accounts or an exposed `/v1/passthrough`,
+set `KEYGATE_EGRESS_POLICY=no-private` (or `allowlist` for a fixed provider set)
+and list any local provider explicitly.
 
 ## Security Audit History
 
@@ -116,8 +146,9 @@ regression tests and verified against `npm test` (122/122), typecheck, and lint.
    wildcard against the provider `base_url` with `new URL()`, rejects dot segments
    (literal or percent-encoded, `/` or `\\`) and verifies origin + base-path
    prefix, preventing escape to other endpoints on the provider host with the
-   operator's credential attached. **Audit fix**: `..` and `%2e%2e` escaped the
-   base path in 3/5 tested variants.
+   operator's credential attached — then applies the egress policy described
+   above to the final URL. **Audit fix**: `..` and `%2e%2e` escaped the base path in 3/5 tested
+   variants.
 
 4. **Passthrough pool scope** — Keys restricted to specific pools via
    `allowed_aliases_json` now get 403 `model_not_allowed` outside their pools;
