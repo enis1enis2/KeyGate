@@ -299,9 +299,16 @@ backups and prunes old ones. `lastBackupPath` and `lastBackupAgeSeconds` are exp
 
 ### Concurrency safety
 
-`backup` and `restore` refuse to run while the service appears to be running (lock file / open
-DB). `PRAGMA busy_timeout` is set on every backup connection. A local append-only
-`backup-journal.jsonl` records every operation.
+`backup` and `restore` refuse to run while the service appears to be running. Detection combines
+a lock file (`<dbPath>.lock`, written on boot and removed on graceful shutdown) with a
+best-effort `busy_timeout` probe that tries to acquire a write lock (`BEGIN IMMEDIATE`)
+within ~100ms.
+
+**Limitation:** this is not a reliable mutex. A stale lock file (crash, `kill -9`, container
+restart without graceful shutdown) can report a running service even when none is alive; the
+probe only detects an active writer, so an idle gateway is not detected, and any other tool
+holding a write lock is reported as "running". Treat `true` as "do not touch" and `false` as
+"probably safe"; never rely on it for data correctness.
 
 ### Environment cloning
 
