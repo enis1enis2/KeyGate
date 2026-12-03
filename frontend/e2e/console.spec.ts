@@ -39,7 +39,8 @@ test('rejects a wrong token, then unlocks with the real one', async ({ page }) =
 
   await page.getByLabel('Admin token').fill('definitely-not-the-token');
   await page.getByRole('button', { name: 'Unlock console' }).click();
-  await expect(page.getByText('Invalid admin token.')).toBeVisible();
+  // Lifecycle-enabled deployments answer from the store: "Invalid or revoked admin token."
+  await expect(page.getByText(/Invalid( or revoked)? admin token\./)).toBeVisible();
 
   await page.getByLabel('Admin token').fill(adminToken);
   await page.getByRole('button', { name: 'Unlock console' }).click();
@@ -59,7 +60,7 @@ test('navigates every console tab without crashing', async ({ page }) => {
 
   for (const [tab, heading] of tabs) {
     await page.getByRole('button', { name: tab }).click();
-    await expect(page.getByRole('heading', { name: heading })).toBeVisible();
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
   }
 });
 
