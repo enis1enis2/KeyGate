@@ -73,8 +73,8 @@ seeded memory.
 The deployed demo never contacts a backend: no `/api` or `/v1` request leaves the
 browser, all values are fictional, and every reload rebuilds the seed state.
 The normal `npm run build` still writes `backend/public` at base `/`, so the
-self-hosted console is unaffected. `demo/` is the old hand-written static page;
-it stays in the tree for reference but is not deployed.
+self-hosted console is unaffected. The old hand-written static demo was removed;
+the Pages build uses the real console in demo mode.
 
 ## Production deploy (self-hosted)
 

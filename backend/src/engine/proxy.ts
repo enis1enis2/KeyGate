@@ -8,7 +8,7 @@ import { decryptSecret } from '../crypto.js';
 import { toErrorInfo, toOpenAIError } from '../errors.js';
 import { quotaRejections } from '../metrics.js';
 import { CircuitBreakerManager } from './circuit-breaker.js';
-import { assertEgressAllowed } from './egress.js';
+import { fetchWithEgress } from './egress.js';
 import { classifyError, type ClassifiedError } from './error-classifier.js';
 import { GatewayQuota } from './gateway-quota.js';
 import { TemplateMapper } from './mapper.js';
@@ -866,10 +866,10 @@ async function dispatchAttempt(
   try {
     // Redirects stay enabled here on purpose: the URL comes from the provider spec (never from the
     // client), and `/v1/files/{id}/content` and image endpoints legitimately redirect to provider
-    // storage. Client-influenced requests go through passthrough, which sets `redirect: 'manual'`.
-    // A target the egress policy refuses fails here as a network error: nothing left the process.
-    assertEgressAllowed(url);
-    upstream = await fetch(url, {
+    // storage. fetchWithEgress validates every hop against the egress policy, so a redirect to a
+    // private or metadata host is refused before it is contacted. Client-influenced requests go
+    // through passthrough, which sets `redirect: 'manual'` and relays the 3xx.
+    upstream = await fetchWithEgress(url, {
       method: args.method,
       headers,
       body,

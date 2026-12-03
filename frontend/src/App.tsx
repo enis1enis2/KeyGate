@@ -8,6 +8,7 @@ import { KeysTab } from './components/KeysTab';
 import { RoutingTab } from './components/RoutingTab';
 import { PricingTab } from './components/PricingTab';
 import { GatewayKeysTab } from './components/GatewayKeysTab';
+import { AdminTokensTab } from './components/AdminTokensTab';
 import { PlaygroundTab } from './components/PlaygroundTab';
 import { HistoryTab } from './components/HistoryTab';
 import { LogsTab } from './components/LogsTab';
@@ -251,6 +252,7 @@ export function App() {
                     stats={stats}
                     keys={keys}
                     aliases={aliases}
+                    gatewayKeys={gatewayKeys}
                     onRefresh={loadData}
                   />
                 )}
@@ -283,6 +285,8 @@ export function App() {
                     onRefresh={loadData}
                   />
                 )}
+
+                {activeTab === 'admin-tokens' && <AdminTokensTab />}
 
                 {activeTab === 'playground' && <PlaygroundTab aliases={aliases} />}
 

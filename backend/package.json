@@ -1,7 +1,12 @@
 {
   "name": "backend",
   "version": "1.0.0",
-  "description": "",
+  "description": "OpenAI-compatible AI API gateway with provider pools, metering and an audit trail.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enis1enis2/KeyGate.git"
+  },
   "main": "dist/index.js",
   "type": "module",
   "engines": {

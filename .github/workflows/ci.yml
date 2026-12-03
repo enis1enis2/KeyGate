@@ -118,3 +118,104 @@ jobs:
       - name: Remove container
         if: always()
         run: docker rm -f keygate-ci || true
+
+  # Drives the real console in Chromium against the image CI just built, with the token
+  # lifecycle enabled so the rotation and expiry journeys can run. The unit suites cannot catch a
+  # broken bundle, a stale asset or a dialog that stops opening.
+  e2e:
+    name: Playwright (image)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build -t keygate:e2e .
+      - name: Start image with the lifecycle feature enabled
+        run: |
+          admin_token="$(openssl rand -hex 24)"
+          echo "KEYGATE_E2E_ADMIN_TOKEN=${admin_token}" >> "$GITHUB_ENV"
+          docker run -d --name keygate-e2e -p 3000:3000 \
+            -e NODE_ENV=production \
+            -e KEYGATE_MASTER_KEY="$(openssl rand -hex 32)" \
+            -e KEYGATE_ADMIN_TOKEN="${admin_token}" \
+            -e KEYGATE_TOKEN_LIFECYCLE_ENABLED=true \
+            -e KEYGATE_TOKEN_TTL_DAYS=30 \
+            keygate:e2e
+
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/healthz; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo 'image did not answer /healthz'
+          docker logs keygate-e2e
+          exit 1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright suite against the image
+        working-directory: frontend
+        env:
+          KEYGATE_E2E_URL: http://127.0.0.1:3000
+        run: npm run test:e2e
+      - name: Show image logs
+        if: failure()
+        run: docker logs keygate-e2e || true
+      - name: Remove image container
+        if: always()
+        run: docker rm -f keygate-e2e || true
+
+  # Exercises the documented `docker compose up` path end to end. The docker job runs the image
+  # directly; this one proves the compose file, env interpolation, bind mounts and healthcheck work
+  # together, and waits on /healthz rather than trusting the container state alone.
+  compose-smoke:
+    name: Docker Compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Present for every compose command in the job, including teardown. The values only need to
+    # satisfy compose interpolation; they are not used outside this disposable runner.
+    env:
+      KEYGATE_MASTER_KEY: ci-master-key-0123456789abcdef
+      KEYGATE_ADMIN_TOKEN: ci-admin-token-0123456789abcdef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose up and wait for /healthz
+        run: |
+          # The image runs as uid 1000 and the bind mount keeps host ownership, so make the
+          # disposable data directory writable for the container user.
+          mkdir -p data
+          chmod 0777 data
+          docker compose up -d --build
+
+          for attempt in $(seq 1 60); do
+            if body=$(curl -fsS http://127.0.0.1:3000/healthz); then
+              echo "healthz after ${attempt} attempt(s): ${body}"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo 'compose stack did not answer /healthz'
+          docker compose ps
+          docker compose logs --no-color
+          exit 1
+      - name: Show compose logs
+        if: failure()
+        run: docker compose logs --no-color || true
+      - name: Compose down
+        if: always()
+        run: docker compose down -v || true

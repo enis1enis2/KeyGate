@@ -87,6 +87,30 @@ CREATE TABLE IF NOT EXISTS gateway_keys (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Opt-in admin token lifecycle. Env identities are seeded here when
+-- KEYGATE_TOKEN_LIFECYCLE_ENABLED=true so rotation/revocation can outlive the process.
+CREATE TABLE IF NOT EXISTS admin_tokens (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  token_suffix TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  expires_at INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_tokens_actor ON admin_tokens(actor);
+
+-- Remembers the last env token hash seeded per actor. The marker survives rotation and revocation,
+-- so a restart with an unchanged KEYGATE_ADMIN_TOKEN cannot resurrect a rotated-away credential.
+CREATE TABLE IF NOT EXISTS admin_identity_seeds (
+  actor TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS request_logs (
   id TEXT PRIMARY KEY,
   trace_id TEXT NOT NULL,

@@ -216,6 +216,18 @@ export interface GatewayKeyRecord {
   updated_at: string;
 }
 
+export interface AdminTokenRecord {
+  id: string;
+  actor: string;
+  token_hash: string;
+  token_prefix: string;
+  token_suffix: string;
+  is_active: number;
+  expires_at: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AdminAuditRecord {
   id: string;
   /** Admin identity that made the request, or 'unauthenticated' when the guard rejected it. */

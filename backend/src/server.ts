@@ -27,6 +27,7 @@ import { keysRoutes } from './routes/keys.js';
 import { aliasesRoutes } from './routes/aliases.js';
 import { pricingRoutes } from './routes/pricing.js';
 import { gatewayKeysRoutes } from './routes/gateway-keys.js';
+import { adminTokensRoutes } from './routes/admin-tokens.js';
 import { logsRoutes } from './routes/logs.js';
 import { auditRoutes } from './routes/audit.js';
 import { historyRoutes } from './routes/history.js';
@@ -226,6 +227,7 @@ export async function buildServer() {
   await fastify.register(aliasesRoutes);
   await fastify.register(pricingRoutes);
   await fastify.register(gatewayKeysRoutes);
+  await fastify.register(adminTokensRoutes);
   await fastify.register(logsRoutes);
   await fastify.register(auditRoutes);
   await fastify.register(historyRoutes);

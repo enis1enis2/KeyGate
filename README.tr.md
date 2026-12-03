@@ -133,6 +133,8 @@ Yorumlarıyla birlikte tam liste [`.env.example`](.env.example) dosyasındadır.
 | `KEYGATE_MASTER_KEY_PREVIOUS` | — | Virgülle ayrılmış eski anahtarlar; yalnızca rotasyon sırasında şifre çözmede kullanılır |
 | `KEYGATE_ADMIN_TOKEN` | *üretimde zorunlu* | `/api/*` ve `/metrics` için bearer jetonu (denetim kaydında `owner` olarak görünür) |
 | `KEYGATE_ADMIN_TOKENS` | — | İsteğe bağlı adlandırılmış admin jetonları (`ad:jeton`, virgülle) — denetim kaydı işlemi yapanı adıyla gösterir |
+| `KEYGATE_TOKEN_LIFECYCLE_ENABLED` | `false` | İsteğe bağlı admin/ağ geçidi jetonu rotasyonu, süre sonu ve iptali; admin kimlikleri veritabanına taşınır |
+| `KEYGATE_TOKEN_TTL_DAYS` | `30` | Özellik açıkken yeni üretilen veya döndürülen jetonların varsayılan ömrü (`0` = varsayılan süre sonu yok) |
 | `KEYGATE_REQUIRE_AUTH` | `true` | `/v1/*` üzerinde ağ geçidi jetonu denetimi (üretimde kapatılamaz) |
 | `KEYGATE_DB_PATH` | `./data/keygate.sqlite` | SQLite veritabanı konumu |
 | `TRUST_PROXY` | `false` | `true` veya virgülle ayrılmış vekil adresleri/CIDR'lar; ters vekil arkasında doğru istemci IP'si için |
@@ -158,6 +160,25 @@ Rotasyon iki anahtarla yapılır; böylece ağ geçidi çevrimiçi kalır:
 
 Betik idempotenttir, zaten geçerli anahtarda olan satırları atlar ve çözemediği satırları sırları
 yazdırmadan bildirir.
+
+### Jeton yaşam döngüsü (isteğe bağlı)
+
+Sızan bir jetonun ömrünü ve etki alanını sınırlamak için `KEYGATE_TOKEN_LIFECYCLE_ENABLED=true`
+ayarlayın. Varsayılan olarak kapalıdır; mevcut kurulumlar yalnızca ortam değişkenindeki admin
+jetonunu kullanmaya devam eder ve yeni uç noktalar yanıt vermez.
+
+- Admin ortam kimlikleri ilk kullanımda SQLite'a kopyalanır ve `/api/admin-tokens` üzerinden
+  listelenebilir, döndürülebilir, süresi doldurabilir ve iptal edilebilir. Rotasyon yeni bir
+  `kg-admin_…` jetonunu bir kez döndürür ve eski jetonu hemen geçersiz kılar.
+- Ağ geçidi anahtarları `POST /api/gateway-keys/:id/rotate` ve `POST /api/gateway-keys/:id/expiry`
+  uç noktalarını kazanır. Yeni anahtarlar ve rotasyonlar `KEYGATE_TOKEN_TTL_DAYS` değerini kullanır;
+  `expires_in_days: 0` süresiz anlamına gelir.
+- Özellik kapalıyken admin kimlik doğrulaması yalnızca ortam değişkenine dayanır ve yaşam döngüsü
+  uç noktaları `403` döner.
+
+Tek admin jetonunun süresi dolduysa yeni bir `KEYGATE_ADMIN_TOKEN` ayarlayıp yeniden başlatın (yeni
+özet otomatik olarak eklenir) veya yaşam döngüsü bayrağını kapatarak ortam tabanlı kimlik
+doğrulamaya dönün.
 
 ## API referansı
 
@@ -198,13 +219,24 @@ ve `GET /api/openapi.json` adresinde OpenAPI 3.1 olarak sunulur.
 | Uç nokta | Yöntemler | Açıklama |
 | :--- | :--- | :--- |
 | `/api/providers` | `GET`, `POST` | Bildirimsel sağlayıcı tanımlarını listele ve kaydet |
+| `/api/providers/{id}` | `GET` | Tek bir sağlayıcı tanımını oku |
+| `/api/providers/presets` | `GET` | Yerleşik sağlayıcı ön ayarları |
+| `/api/providers/scan` | `POST` | Bir temel URL'yi modeller ve sağlık için yokla |
+| `/api/providers/quick-add` | `POST` | Temel URL ve anahtardan sağlayıcı oluştur |
 | `/api/providers/wizard/draft` | `POST` | cURL komutundan sağlayıcı tanımı taslağı üret |
 | `/api/providers/test` | `POST` | Eşlenmiş isteği ve yanıtı gösteren canlı test çalıştırıcısı |
 | `/api/keys` | `GET`, `POST`, `PUT`, `DELETE` | Şifreli üst kaynak anahtarları, sağlık metrikleri, günlük bütçeler |
 | `/api/aliases` | `GET`, `POST`, `DELETE` | Havuzlar: hedef zinciri, strateji, uç nokta ipucu, günlük üst sınırlar |
 | `/api/pricing` | `GET`, `POST`, `DELETE` | `model_pricing` satırları (milyon token başına USD) |
-| `/api/gateway-keys` | `GET`, `POST`, `DELETE` | rpm/tpm limitleri ve havuz kapsamıyla istemci bearer jetonu üret ve iptal et |
+| `/api/gateway-keys` | `GET`, `POST` | rpm/tpm limitleri ve havuz kapsamıyla istemci bearer jetonlarını listele ve üret |
+| `/api/gateway-keys/{id}` | `DELETE` | Bir anahtar kaydını kalıcı olarak sil |
+| `/api/gateway-keys/{id}/revoke` | `POST` | Anahtarı iptal et; bearer jetonu hemen reddedilir |
+| `/api/gateway-keys/{id}/rotate`, `/expiry` | `POST` | Anahtarın bearer jetonunu döndür veya süre sonunu ayarla (yaşam döngüsü açık) |
+| `/api/admin-tokens` | `GET`, `POST` | Veritabanı tabanlı admin jetonlarını listele veya üret (yaşam döngüsü açık) |
+| `/api/admin-tokens/{id}/rotate`, `/revoke`, `/expiry` | `POST` | Admin jetonunu döndür, iptal et veya süre sonunu ayarla (yaşam döngüsü açık) |
 | `/api/logs` | `GET` | Durum, sağlayıcı, model, uç nokta ve maliyetle filtrelenebilir istek izleri |
+| `/api/history` | `GET` | Saklanan istem/yanıt geçmişi (`HISTORY_ENABLED=true` iken) |
+| `/api/history/pools` | `GET` | Geçmişi bulunan havuzlar |
 | `/api/audit` | `GET` | Yalnızca eklenebilen admin denetim kaydı: aktör, metot, yol, durum, istemci IP'si |
 | `/api/dashboard/stats` | `GET` | KPI'lar, bugünkü harcama, havuz bazlı kullanım ve bütçesi dolan anahtarlar |
 

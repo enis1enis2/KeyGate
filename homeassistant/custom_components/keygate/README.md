@@ -19,8 +19,13 @@ OpenAI-compatible data plane (`/v1/*`) through a gateway key.
   disabled, gateway key active/expired, provider active.
 - **Buttons**: refresh, reset circuit, enable/disable upstream key, revoke gateway key.
 - **Services**: the full management surface — pools, providers (spec YAML, quick-add, cURL draft,
-  scan, live test), upstream keys, gateway keys, pricing, logs and chat history — plus
-  `keygate.chat_completion`, `keygate.embeddings` and `keygate.list_models` for the data plane.
+  scan, live test), upstream keys, gateway keys (including `rotate_gateway_key` and
+  `set_gateway_key_expiry` when the server enables `KEYGATE_TOKEN_LIFECYCLE_ENABLED`), pricing,
+  logs and chat history — plus `keygate.chat_completion`, `keygate.embeddings` and
+  `keygate.list_models` for the data plane.
+- **Token lifecycle**: gateway-key rotation and expiry are exposed as services. Admin-token
+  lifecycle (`/api/admin-tokens`) is API-only by design: the integration authenticates with the
+  configured admin token and never manages admin credentials on your behalf.
 - **Diagnostics** with secrets redacted.
 
 ## Installation

@@ -5,6 +5,7 @@ import type {
   GatewayKey, 
   RequestLog, 
   AdminAuditEntry,
+  AdminToken,
   DashboardStats,
   ProviderTestResult,
   ModelPricing,
@@ -279,10 +280,129 @@ export async function revokeGatewayKey(id: string): Promise<boolean> {
   return data.success;
 }
 
+export async function rotateGatewayKey(
+  id: string,
+  expiresInDays?: number
+): Promise<{ token: string; id: string; name: string; expires_at: number | null }> {
+  // Always send a JSON object: the route validates its body as an object, and a bodyless POST is
+  // rejected with 400 before the handler runs.
+  const res = await apiFetch(`/api/gateway-keys/${id}/rotate`, {
+    method: 'POST',
+    ...jsonBody(expiresInDays === undefined ? {} : { expires_in_days: expiresInDays }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to rotate token' }));
+    throw new Error(err.error || 'Failed to rotate token');
+  }
+  return res.json();
+}
+
+export async function setGatewayKeyExpiry(
+  id: string,
+  expiresInDays: number
+): Promise<{ success: boolean; expires_at: number | null }> {
+  const res = await apiFetch(`/api/gateway-keys/${id}/expiry`, {
+    method: 'POST',
+    ...jsonBody({ expires_in_days: expiresInDays }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to set expiry' }));
+    throw new Error(err.error || 'Failed to set expiry');
+  }
+  return res.json();
+}
+
 export async function deleteGatewayKey(id: string): Promise<boolean> {
   const res = await apiFetch(`/api/gateway-keys/${id}`, { method: 'DELETE' });
   const data = await res.json();
   return data.success;
+}
+
+export class LifecycleDisabledError extends Error {
+  constructor(message = 'Token lifecycle is disabled.') {
+    super(message);
+    this.name = 'LifecycleDisabledError';
+  }
+}
+
+export async function fetchAdminTokens(options?: { signal?: AbortSignal }): Promise<AdminToken[]> {
+  const res = await apiFetch('/api/admin-tokens', { signal: options?.signal });
+  if (res.status === 403) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new LifecycleDisabledError(body?.error);
+  }
+  if (!res.ok) throw new Error('Failed to fetch admin tokens');
+  return res.json();
+}
+
+export async function createAdminToken(data: {
+  actor: string;
+  expires_in_days?: number;
+}): Promise<{ id: string; actor: string; token: string; masked_token: string; expires_at: number | null }> {
+  const res = await apiFetch('/api/admin-tokens', { method: 'POST', ...jsonBody(data) });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || 'Failed to create admin token');
+  }
+  return res.json();
+}
+
+export async function rotateAdminToken(
+  id: string,
+  expiresInDays?: number
+): Promise<{ token: string; id: string; actor: string; expires_at: number | null }> {
+  const res = await apiFetch(`/api/admin-tokens/${id}/rotate`, {
+    method: 'POST',
+    ...jsonBody(expiresInDays === undefined ? {} : { expires_in_days: expiresInDays }),
+  });
+  if (!res.ok) throw new Error('Failed to rotate admin token');
+  return res.json();
+}
+
+export async function rotateOwnAdminToken(): Promise<{
+  token: string;
+  id: string;
+  actor: string;
+  expires_at: number | null;
+}> {
+  const res = await apiFetch('/api/admin-tokens/self/rotate', { method: 'POST', ...jsonBody({}) });
+  if (!res.ok) throw new Error('Failed to rotate the current admin token');
+  return res.json();
+}
+
+export async function revokeAdminToken(id: string): Promise<void> {
+  const res = await apiFetch(`/api/admin-tokens/${id}/revoke`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to revoke admin token');
+}
+
+export async function setAdminTokenExpiry(
+  id: string,
+  expiresInDays: number
+): Promise<{ success: boolean; expires_at: number | null }> {
+  const res = await apiFetch(`/api/admin-tokens/${id}/expiry`, {
+    method: 'POST',
+    ...jsonBody({ expires_in_days: expiresInDays }),
+  });
+  if (!res.ok) throw new Error('Failed to set admin token expiry');
+  return res.json();
+}
+
+export async function bulkRotateGatewayKeys(
+  ids: string[],
+  expiresInDays?: number
+): Promise<{
+  rotated: Array<{ id: string; name: string; token: string; expires_at: number | null }>;
+  skipped: string[];
+}> {
+  const res = await apiFetch('/api/gateway-keys/bulk-rotate', {
+    method: 'POST',
+    ...jsonBody({ ids, ...(expiresInDays === undefined ? {} : { expires_in_days: expiresInDays }) }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error || 'Failed to rotate gateway keys');
+  }
+  return res.json();
 }
 
 export async function fetchLogs(filters?: { status?: string; provider_id?: string; model?: string; endpoint?: string; limit?: number }): Promise<RequestLog[]> {

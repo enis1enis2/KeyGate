@@ -27,11 +27,30 @@ services:
       - RATE_LIMIT_WINDOW_MS=${RATE_LIMIT_WINDOW_MS:-60000}
       # Multipart upload cap in bytes (audio transcriptions, image edits, file uploads)
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-67108864}
+      # Optional named admin tokens (name:token, comma-separated) for audit attribution.
+      - KEYGATE_ADMIN_TOKENS=${KEYGATE_ADMIN_TOKENS:-}
+      # Opt-in token lifecycle: rotation, expiry and revocation. Disabled unless set.
+      - KEYGATE_TOKEN_LIFECYCLE_ENABLED=${KEYGATE_TOKEN_LIFECYCLE_ENABLED:-false}
+      - KEYGATE_TOKEN_TTL_DAYS=${KEYGATE_TOKEN_TTL_DAYS:-30}
+      # Reverse proxy, privacy and transport settings from .env.
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - HISTORY_ENABLED=${HISTORY_ENABLED:-true}
+      - ENABLE_HSTS=${ENABLE_HSTS:-true}
+      - DEFAULT_TIMEOUT_MS=${DEFAULT_TIMEOUT_MS:-30000}
+      # Outbound egress policy for provider fetches.
+      - KEYGATE_EGRESS_POLICY=${KEYGATE_EGRESS_POLICY:-any}
+      - KEYGATE_EGRESS_ALLOWLIST=${KEYGATE_EGRESS_ALLOWLIST:-}
+      # Circuit breaker tuning.
+      - CB_FAILURE_THRESHOLD=${CB_FAILURE_THRESHOLD:-3}
+      - CB_SUCCESS_RATE_THRESHOLD=${CB_SUCCESS_RATE_THRESHOLD:-0.7}
+      - CB_BASE_COOLDOWN_MS=${CB_BASE_COOLDOWN_MS:-5000}
+      - CB_MAX_COOLDOWN_MS=${CB_MAX_COOLDOWN_MS:-300000}
+      - CB_QUOTA_COOLDOWN_MS=${CB_QUOTA_COOLDOWN_MS:-86400000}
     volumes:
       - ./data:/app/data
       - ./providers:/app/providers:ro
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exitCode = r.ok ? 0 : 1).catch(() => process.exitCode = 1)"]
       interval: 15s
       timeout: 5s
       retries: 3

@@ -209,7 +209,8 @@ cd ../backend && npm install && npm run build && npm start
 - Dependabot alerts are reviewed per the project release cycle.
 - Critical/security patches are released promptly; non-critical updates land in
   the next minor release.
-- `npm audit fix` is run as part of CI where safe to do so.
+- CI runs `npm audit --omit=dev --audit-level=high` in both workspaces; the full audit (including
+  dev dependencies) is run locally before a release.
 
 --- 
 
@@ -218,6 +219,6 @@ cd ../backend && npm install && npm run build && npm start
 | Package | Vulnerability | Severity | Fix |
 | :--- | :--- | :--- | :--- |
 | `@vitest/mocker` | GHSA-qxg6-89mg-rqv8 (code injection via unauthenticated manual mock registration) | moderate | Updated to `^4.1.12` |
-| `@vitest/mocker` | GHHA-xp26-3454-mjwp (Windows backslash traversal bypass) | moderate | Updated to `^4.1.12` |
+| `@vitest/mocker` | GHSA-xp26-3454-mjwp (Windows backslash traversal bypass) | moderate | Updated to `^4.1.12` |
 
 (critical and high severity vulnerabilities are blocked from merging via `npm audit` in CI)

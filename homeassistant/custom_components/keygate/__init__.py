@@ -511,6 +511,44 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         schema=_schema({vol.Required("key_id"): str}),
     )
 
+    async def _rotate_gateway_key(call: ServiceCall) -> Any:
+        client = _resolve_client(hass, call)
+        return await _call(
+            client.async_rotate_gateway_key(
+                call.data["key_id"], call.data.get("expires_in_days")
+            )
+        )
+
+    hass.services.async_register(
+        DOMAIN, "rotate_gateway_key", _rotate_gateway_key,
+        schema=_schema(
+            {
+                vol.Required("key_id"): str,
+                vol.Optional("expires_in_days"): vol.Coerce(int),
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _set_gateway_key_expiry(call: ServiceCall) -> Any:
+        client = _resolve_client(hass, call)
+        return await _call(
+            client.async_set_gateway_key_expiry(
+                call.data["key_id"], call.data["expires_in_days"]
+            )
+        )
+
+    hass.services.async_register(
+        DOMAIN, "set_gateway_key_expiry", _set_gateway_key_expiry,
+        schema=_schema(
+            {
+                vol.Required("key_id"): str,
+                vol.Required("expires_in_days"): vol.Coerce(int),
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+
     # --- logs / history ---------------------------------------------------
     async def _get_logs(call: ServiceCall) -> Any:
         client = _resolve_client(hass, call)

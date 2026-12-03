@@ -1,17 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  LifecycleDisabledError,
   UnauthorizedError,
   addKey,
+  bulkRotateGatewayKeys,
   clearAdminToken,
   clearHistory,
+  createAdminToken,
   deleteGatewayKey,
   errorMessage,
+  fetchAdminTokens,
   fetchAuditLog,
   fetchHistory,
   fetchLogs,
   fetchProviders,
   fetchStats,
   getAdminToken,
+  revokeAdminToken,
+  rotateAdminToken,
+  rotateGatewayKey,
+  rotateOwnAdminToken,
+  setAdminTokenExpiry,
+  setGatewayKeyExpiry,
   saveProvider,
   setAdminToken,
   subscribeToUnauthorized,
@@ -36,6 +46,171 @@ describe('admin token storage', () => {
     clearAdminToken();
 
     expect(getAdminToken()).toBe('');
+  });
+});
+
+describe('gateway key lifecycle', () => {
+  beforeEach(() => {
+    setAdminToken('admin-token');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('rotates a key and returns the one-time token', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(200, { token: 'kg-live-new', id: 'k1', name: 'Prod', expires_at: null })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await rotateGatewayKey('k1', 7);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/gateway-keys/k1/rotate');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 7 });
+    expect(res.token).toBe('kg-live-new');
+  });
+
+  it('sends an empty object when rotation uses the server default lifetime', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { token: 'kg-live-new' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await rotateGatewayKey('k1');
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({});
+  });
+
+  it('surfaces a rotation failure from the server', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(403, { error: 'Token lifecycle is disabled.' })));
+
+    await expect(rotateGatewayKey('k1')).rejects.toThrow('Token lifecycle is disabled.');
+  });
+
+  it('sets and clears expiry in days', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { success: true, expires_at: null }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await setGatewayKeyExpiry('k1', 0);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/gateway-keys/k1/expiry');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 0 });
+  });
+
+  it('surfaces an expiry failure from the server', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(404, { error: 'Gateway key not found.' })));
+
+    await expect(setGatewayKeyExpiry('k1', 30)).rejects.toThrow('Gateway key not found.');
+  });
+});
+
+describe('admin token lifecycle client', () => {
+  beforeEach(() => {
+    setAdminToken('admin-token');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('lists admin tokens', async () => {
+    const rows = [{ id: 't1', actor: 'ops', masked_token: 'kg-admin_ab...cd', is_active: true, expires_at: null }];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, rows)));
+
+    await expect(fetchAdminTokens()).resolves.toEqual(rows);
+  });
+
+  it('turns a 403 into the lifecycle-disabled error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => jsonResponse(403, { error: 'Token lifecycle is disabled. Set the flag.' }))
+    );
+
+    await expect(fetchAdminTokens()).rejects.toBeInstanceOf(LifecycleDisabledError);
+    await expect(fetchAdminTokens()).rejects.toThrow('Token lifecycle is disabled. Set the flag.');
+  });
+
+  it('issues an admin token for an actor', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { token: 'kg-admin_new', id: 't1' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await createAdminToken({ actor: 'ha', expires_in_days: 30 });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/admin-tokens');
+    expect(JSON.parse(String(init.body))).toEqual({ actor: 'ha', expires_in_days: 30 });
+  });
+
+  it('surfaces an issuance failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(400, { error: 'actor is invalid' })));
+
+    await expect(createAdminToken({ actor: 'BAD!' })).rejects.toThrow('actor is invalid');
+  });
+
+  it('rotates another admin token, optionally with a lifetime', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(200, { token: 'kg-admin_r' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await rotateAdminToken('t1', 7);
+    await rotateAdminToken('t1');
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/admin-tokens/t1/rotate');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 7 });
+    const secondInit = fetchMock.mock.calls[1]?.[1] as RequestInit | undefined;
+    expect(JSON.parse(String(secondInit?.body))).toEqual({});
+  });
+
+  it('rotates the current admin token through the self endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { token: 'kg-admin_self' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await rotateOwnAdminToken();
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/admin-tokens/self/rotate');
+  });
+
+  it('revokes an admin token and surfaces failures', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { success: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(revokeAdminToken('t1')).resolves.toBeUndefined();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/admin-tokens/t1/revoke');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(404, {})));
+    await expect(revokeAdminToken('t1')).rejects.toThrow('Failed to revoke admin token');
+  });
+
+  it('sets admin token expiry in days', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { success: true, expires_at: null }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await setAdminTokenExpiry('t1', 0);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/admin-tokens/t1/expiry');
+    expect(JSON.parse(String(init.body))).toEqual({ expires_in_days: 0 });
+  });
+
+  it('bulk rotates gateway keys with an optional lifetime', async () => {
+    const body = { rotated: [{ id: 'k1', name: 'Prod', token: 'kg-live_b', expires_at: null }], skipped: [] };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, body));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(bulkRotateGatewayKeys(['k1', 'k2'], 30)).resolves.toEqual(body);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/gateway-keys/bulk-rotate');
+    expect(JSON.parse(String(init.body))).toEqual({ ids: ['k1', 'k2'], expires_in_days: 30 });
+  });
+
+  it('surfaces a bulk rotation failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(400, { error: 'ids is required' })));
+
+    await expect(bulkRotateGatewayKeys([])).rejects.toThrow('ids is required');
   });
 });
 

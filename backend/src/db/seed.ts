@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import yaml from 'yaml';
 import { ProviderRepo, ModelAliasRepo, GatewayKeyRepo } from './index.js';
+import { CONFIG } from '../config.js';
 import { generateGatewayToken } from '../crypto.js';
 import { errorMessage } from '../errors.js';
 import type { ProviderSpec } from '../types/index.js';
@@ -69,6 +70,7 @@ export function seedInitialData(): { defaultGatewayToken?: string } {
   const existingGatewayKeys = GatewayKeyRepo.getAll();
   if (existingGatewayKeys.length === 0) {
     const { rawToken, tokenHash, tokenPrefix, tokenSuffix } = generateGatewayToken('kg-live');
+    const ttlDays = CONFIG.tokenLifecycle.enabled ? CONFIG.tokenLifecycle.defaultTtlDays : 0;
     GatewayKeyRepo.create({
       id: 'gwk-default',
       name: 'Default Gateway Key',
@@ -78,7 +80,7 @@ export function seedInitialData(): { defaultGatewayToken?: string } {
       rpm_limit: 0,
       tpm_limit: 0,
       allowed_aliases_json: '["*"]',
-      expires_at: null,
+      expires_at: ttlDays > 0 ? Date.now() + ttlDays * 86_400_000 : null,
     });
     defaultGatewayToken = rawToken;
     console.log(`\n========================================================`);

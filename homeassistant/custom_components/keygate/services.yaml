@@ -580,6 +580,42 @@ delete_gateway_key:
       selector:
         text:
 
+rotate_gateway_key:
+  name: Rotate gateway key
+  description: Replace a key's bearer token in place. Requires KEYGATE_TOKEN_LIFECYCLE_ENABLED=true; returns the new one-time token.
+  fields:
+    key_id:
+      name: Gateway key ID
+      required: true
+      selector:
+        text:
+    expires_in_days:
+      name: Expires in days
+      description: Days from now until the rotated token expires; 0 removes the expiry (never expires).
+      required: false
+      selector:
+        number:
+          min: 0
+          mode: box
+
+set_gateway_key_expiry:
+  name: Set gateway key expiry
+  description: Set or clear a key's expiry. Requires KEYGATE_TOKEN_LIFECYCLE_ENABLED=true.
+  fields:
+    key_id:
+      name: Gateway key ID
+      required: true
+      selector:
+        text:
+    expires_in_days:
+      name: Expires in days
+      description: Days from now until the key expires; 0 removes the expiry.
+      required: true
+      selector:
+        number:
+          min: 0
+          mode: box
+
 get_logs:
   name: Get request logs
   description: Fetch filterable request traces.
