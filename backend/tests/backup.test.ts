@@ -8,10 +8,15 @@ import { SCHEMA_SQL } from '../src/db/schema.js';
 import {
   anonymizeBackup,
   backupDatabase,
+  blueGreenRestore,
   cloneDatabase,
   deepVerify,
+  decryptFile,
   diffBackups,
+  dryRunRestore,
+  encryptFile,
   listPreMigrationSnapshots,
+  pruneByRetention,
   restoreDatabase,
   snapshotBeforeMigration,
   verifyBackup,
@@ -190,5 +195,85 @@ describe('Extended backup features', () => {
     const b1 = backupDatabase(dbPath, path.join(dir, 'backups'));
     const diff = diffBackups(b1, b1);
     expect(diff.providers).toEqual({ a: 1, b: 1 });
+  });
+});
+
+
+describe('Encrypt/decrypt, retention, blue-green, dry-run', () => {
+  it('encrypts and decrypts a backup round-trip', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const enc = path.join(dir, 'backup.enc');
+    const dec = path.join(dir, 'backup.dec.sqlite');
+    const pass = 'supersecret-passphrase-123';
+    encryptFile(backup, enc, pass);
+    decryptFile(enc, dec, pass);
+    const v = verifyBackup(dec);
+    expect(v.ok).toBe(true);
+    expect(providerIds(dec)).toEqual(['p1']);
+  });
+
+  it('throws when decrypting with the wrong passphrase', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const enc = path.join(dir, 'backup.enc');
+    const dec = path.join(dir, 'backup.dec.sqlite');
+    encryptFile(backup, enc, 'right-passphrase-12345');
+    expect(() => decryptFile(enc, dec, 'wrong-passphrase-99999')).toThrow();
+  });
+
+  it('pruneByRetention keeps daily/weekly slots', () => {
+    const dir = tempDir();
+    const backups = path.join(dir, 'backups');
+    fs.mkdirSync(backups, { recursive: true });
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const names: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const name = `keygate.backup-day${i}.sqlite`;
+      const full = path.join(backups, name);
+      fs.writeFileSync(full, '');
+      fs.utimesSync(full, new Date(now - i * day), new Date(now - i * day));
+      names.push(name);
+    }
+    const removed = pruneByRetention(backups, 'keygate', 1, 0);
+    // only the newest day's file should survive
+    expect(removed.length).toBe(4);
+    const remaining = fs.readdirSync(backups);
+    expect(remaining).toHaveLength(1);
+  });
+
+  it('blue-green restore swaps data and records a safety snapshot', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const db = new Database(dbPath);
+    db.prepare("INSERT INTO providers (id, name, description, spec_yaml) VALUES ('p2','P2',null,'x')").run();
+    db.close();
+    expect(providerIds(dbPath)).toEqual(['p1', 'p2']);
+    const result = blueGreenRestore(backup, dbPath);
+    expect(providerIds(dbPath)).toEqual(['p1']);
+    expect(result.safetySnapshot).not.toBeNull();
+    expect(fs.existsSync(result.safetySnapshot!)).toBe(true);
+  });
+
+  it('dry-run restore reports counts without writing the target', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const target = path.join(dir, 'target.sqlite');
+    const result = dryRunRestore(backup, target);
+    expect(result.verification.ok).toBe(true);
+    expect(result.sourceExists).toBe(true);
+    expect(result.targetExists).toBe(false);
+    expect(result.tableCounts.providers).toBe(1);
+    expect(result.schemaVersion).not.toBeNull();
+    expect(fs.existsSync(target)).toBe(false);
   });
 });
