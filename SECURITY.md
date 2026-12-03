@@ -115,6 +115,14 @@ the other call sites surface the refusal through their existing network-error
 handling. Refusal messages name the host and the setting, never the full URL
 (which may carry a provider key in its query string).
 
+Redirects are validated hop by hop. On a cross-origin hop every request header
+except `Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent` and `Range`
+is dropped — a denylist of well-known credential names is not enough because the
+provider auth header name is configurable (`auth.name`). A redirect that would
+preserve a request body across origins is refused outright: bodies can carry the
+provider key (`auth.type: body`) and cannot be sanitized safely. Same-origin
+redirects keep their headers and body.
+
 **This is a policy check, not a resolver.** It judges the literal host in the
 URL: a name that resolves to a private address is not caught here, and DNS
 rebinding is out of scope by design. If the target set must be closed against
@@ -167,7 +175,7 @@ delete it after setup.
 This project underwent a security audit following the Cloudflare
 `security-audit-skill` methodology (recon → coverage-led hunting → adversarial
 validation with bounded local fixtures). All findings were confirmed with
-regression tests and verified against `npm test` (208/208), typecheck, and lint.
+regression tests and verified against `npm test` (211/211), typecheck, and lint.
 
 ### Key findings and fixes (all with regression tests)
 
@@ -303,7 +311,7 @@ After any security-related change, the following must pass:
 
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 warnings
-- `npm test` — 208/208 tests green
+- `npm test` — 211/211 tests green
 - `npm audit` — 0 vulnerabilities
 - A targeted smoke test of the affected surface (e.g., the management guard,
   passthrough confinement, or the pre-auth hook)
