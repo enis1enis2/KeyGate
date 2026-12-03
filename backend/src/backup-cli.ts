@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import path from 'path';
 import fs from 'fs';
+import { execSync } from 'child_process';
 import {
   backupDatabase,
   backupDatabaseWithProgress,
@@ -10,6 +11,8 @@ import {
   verifyBackup,
   deepVerify,
   checkKeys,
+  decompressFile,
+  decryptFile,
   rollbackDatabase,
   applyProfileMinimal,
   anonymizeBackup,
@@ -29,8 +32,8 @@ const dbPath = process.env.KEYGATE_DB_PATH || path.resolve(process.cwd(), 'data'
 function usage(): never {
   console.error(`Usage:
   node dist/backup-cli.js backup [--out DIR] [--profile minimal|full] [--compress] [--encrypt] [--progress] [--upload-cmd CMD]
-  node dist/backup-cli.js verify <file> [--deep] [--check-keys]
-  node dist/backup-cli.js restore <file> [--dry-run] [--blue-green]
+  node dist/backup-cli.js verify <file> [--deep] [--check-keys] [--decrypt] [--decompress]
+  node dist/backup-cli.js restore <file> [--dry-run] [--blue-green] [--decrypt] [--decompress]
   node dist/backup-cli.js rollback
   node dist/backup-cli.js list [dir]
   node dist/backup-cli.js prune [dir] [--keep N] [--days D] [--retention daily=N weekly=M]
@@ -52,6 +55,23 @@ function optionValue(args: string[], name: string): string | undefined {
 }
 
 function hasFlag(args: string[], name: string): boolean { return args.includes(name); }
+
+function materialize(file: string, opts: { decrypt?: boolean; decompress?: boolean }): string {
+  let current = file;
+  if (opts.decrypt) {
+    const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
+    if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt'); process.exit(2); }
+    const out = `${file}.dec`;
+    decryptFile(current, out, pass);
+    current = out;
+  }
+  if (opts.decompress) {
+    const out = current.endsWith('.gz') ? current.slice(0, -3) : `${current}.dec`;
+    decompressFile(current, out);
+    current = out;
+  }
+  return current;
+}
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -82,14 +102,19 @@ try {
       finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
     }
     if (uploadCmd) {
-      const { execFileSync } = require('child_process');
-      execFileSync(uploadCmd, [finalFile], { stdio: 'inherit' });
+      const cmd = uploadCmd.includes('{}')
+        ? uploadCmd.replace(/\{\}/g, JSON.stringify(finalFile))
+        : `${uploadCmd} ${JSON.stringify(finalFile)}`;
+      execSync(cmd, { stdio: 'inherit' });
     }
     appendBackupJournal(dbPath, { action: 'backup', file: finalFile, profile, compress, encrypt });
     console.log(`Backup written and verified: ${finalFile}`);
   } else if (command === 'verify') {
-    const file = rest[0];
-    if (!file) usage();
+    const rawFile = rest[0];
+    if (!rawFile) usage();
+    const decrypt = hasFlag(rest, '--decrypt');
+    const decompress = hasFlag(rest, '--decompress');
+    const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     const deep = hasFlag(rest, '--deep');
     const checkKeysFlag = hasFlag(rest, '--check-keys');
     if (deep) {
@@ -118,8 +143,11 @@ try {
       }
     }
   } else if (command === 'restore') {
-    const file = rest[0];
-    if (!file) usage();
+    const rawFile = rest[0];
+    if (!rawFile) usage();
+    const decrypt = hasFlag(rest, '--decrypt');
+    const decompress = hasFlag(rest, '--decompress');
+    const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     if (hasFlag(rest, '--dry-run')) {
       const info = dryRunRestore(file, dbPath);
       console.log(JSON.stringify(info, null, 2));
