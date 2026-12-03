@@ -184,15 +184,21 @@ jobs:
     name: Docker Compose smoke
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Present for every compose command in the job, including teardown. The values only need to
+    # satisfy compose interpolation; they are not used outside this disposable runner.
+    env:
+      KEYGATE_MASTER_KEY: ci-master-key-0123456789abcdef
+      KEYGATE_ADMIN_TOKEN: ci-admin-token-0123456789abcdef
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compose up and wait for /healthz
         run: |
-          export KEYGATE_MASTER_KEY="$(openssl rand -hex 32)"
-          export KEYGATE_ADMIN_TOKEN="$(openssl rand -hex 24)"
+          # The image runs as uid 1000 and the bind mount keeps host ownership, so make the
+          # disposable data directory writable for the container user.
           mkdir -p data
+          chmod 0777 data
           docker compose up -d --build
 
           for attempt in $(seq 1 60); do

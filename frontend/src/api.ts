@@ -284,9 +284,11 @@ export async function rotateGatewayKey(
   id: string,
   expiresInDays?: number
 ): Promise<{ token: string; id: string; name: string; expires_at: number | null }> {
+  // Always send a JSON object: the route validates its body as an object, and a bodyless POST is
+  // rejected with 400 before the handler runs.
   const res = await apiFetch(`/api/gateway-keys/${id}/rotate`, {
     method: 'POST',
-    ...(expiresInDays === undefined ? {} : jsonBody({ expires_in_days: expiresInDays })),
+    ...jsonBody(expiresInDays === undefined ? {} : { expires_in_days: expiresInDays }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Failed to rotate token' }));
@@ -351,7 +353,7 @@ export async function rotateAdminToken(
 ): Promise<{ token: string; id: string; actor: string; expires_at: number | null }> {
   const res = await apiFetch(`/api/admin-tokens/${id}/rotate`, {
     method: 'POST',
-    ...(expiresInDays === undefined ? {} : jsonBody({ expires_in_days: expiresInDays })),
+    ...jsonBody(expiresInDays === undefined ? {} : { expires_in_days: expiresInDays }),
   });
   if (!res.ok) throw new Error('Failed to rotate admin token');
   return res.json();
@@ -363,7 +365,7 @@ export async function rotateOwnAdminToken(): Promise<{
   actor: string;
   expires_at: number | null;
 }> {
-  const res = await apiFetch('/api/admin-tokens/self/rotate', { method: 'POST' });
+  const res = await apiFetch('/api/admin-tokens/self/rotate', { method: 'POST', ...jsonBody({}) });
   if (!res.ok) throw new Error('Failed to rotate the current admin token');
   return res.json();
 }
