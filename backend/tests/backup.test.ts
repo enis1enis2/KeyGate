@@ -9,17 +9,27 @@ import {
   anonymizeBackup,
   backupDatabase,
   blueGreenRestore,
+  checkpointDatabase,
   cloneDatabase,
+  compressFileBrotli,
+  decompressFileBrotli,
   deepVerify,
   decryptFile,
   diffBackups,
   dryRunRestore,
   encryptFile,
+  lastBackupSize,
   listPreMigrationSnapshots,
+  notifyBackupFailure,
+  onlineBackupDatabase,
   pruneByRetention,
   restoreDatabase,
+  restoreDiff,
+  signBackup,
+  snapshotBeforeDestructive,
   snapshotBeforeMigration,
   verifyBackup,
+  verifyBackupSignature,
 } from '../src/db/backup.js';
 
 const FIXTURES = path.join(fileURLToPath(new URL('.', import.meta.url)), 'fixtures');
@@ -276,5 +286,111 @@ describe('Encrypt/decrypt, retention, blue-green, dry-run', () => {
     expect(result.tableCounts.providers).toBe(1);
     expect(result.schemaVersion).not.toBeNull();
     expect(fs.existsSync(target)).toBe(false);
+  });
+});
+
+describe('Backup/ops follow-ups', () => {
+  it('brotli compresses and decompresses round-trip', () => {
+    const dir = tempDir();
+    const src = path.join(dir, 'data.bin');
+    const payload = 'hello-brotli-'.repeat(100);
+    fs.writeFileSync(src, payload);
+    const compressed = compressFileBrotli(src);
+    expect(compressed.endsWith('.br')).toBe(true);
+    const out = path.join(dir, 'out.bin');
+    decompressFileBrotli(compressed, out);
+    expect(fs.readFileSync(out, 'utf8')).toBe(payload);
+  });
+
+  it('onlineBackupDatabase produces a valid hot copy', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const dest = path.join(dir, 'hot.sqlite');
+    const result = await onlineBackupDatabase(dbPath, dest);
+    expect(result).toBe(dest);
+    expect(verifyBackup(dest).ok).toBe(true);
+    expect(providerIds(dest)).toEqual(['p1']);
+  });
+
+  it('signBackup + verifyBackupSignature round-trip', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const key = 'signing-key-123';
+    signBackup(backup, key);
+    expect(fs.existsSync(`${backup}.sig`)).toBe(true);
+    expect(verifyBackupSignature(backup, key)).toBe(true);
+    expect(verifyBackupSignature(backup, 'wrong-key')).toBe(false);
+  });
+
+  it('snapshotBeforeDestructive returns a pre-migration snapshot', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const snap = snapshotBeforeDestructive(dbPath);
+    expect(fs.existsSync(snap)).toBe(true);
+    expect(verifyBackup(snap).ok).toBe(true);
+  });
+
+  it('restoreDiff reports per-table deltas', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const db = new Database(dbPath);
+    db.prepare("INSERT INTO providers (id, name, description, spec_yaml) VALUES ('p2','P2',null,'x')").run();
+    db.close();
+    const diff = restoreDiff(backup, dbPath);
+    const providers = diff.find((d) => d.table === 'providers');
+    expect(providers).toBeDefined();
+    expect(providers!.sourceCount).toBe(1);
+    expect(providers!.targetCount).toBe(2);
+    expect(providers!.delta).toBe(-1);
+  });
+
+  it('checkpointDatabase returns checkpoint fields', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const r = checkpointDatabase(dbPath);
+    expect(typeof r.busy).toBe('number');
+    expect(typeof r.log).toBe('number');
+    expect(typeof r.checkpointed).toBe('number');
+  });
+
+  it('lastBackupSize returns the newest backup size', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const outDir = path.join(dir, 'backups');
+    backupDatabase(dbPath, outDir);
+    const size = lastBackupSize(outDir);
+    expect(typeof size).toBe('number');
+    expect(size).toBeGreaterThan(0);
+  });
+
+  it('GFS retention keeps monthly/yearly slots', () => {
+    const dir = tempDir();
+    const backups = path.join(dir, 'backups');
+    fs.mkdirSync(backups, { recursive: true });
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const offsets = [0, 30, 60, 120, 200, 400];
+    for (const off of offsets) {
+      const name = `keygate.backup-off${off}.sqlite`;
+      const full = path.join(backups, name);
+      fs.writeFileSync(full, '');
+      fs.utimesSync(full, new Date(now - off * day), new Date(now - off * day));
+    }
+    const removed = pruneByRetention(backups, 'keygate', 1, 1, 2, 1);
+    const remaining = fs.readdirSync(backups);
+    expect(removed.length + remaining.length).toBe(offsets.length);
+    expect(remaining.length).toBeGreaterThan(1);
+  });
+
+  it('notifyBackupFailure is best-effort', async () => {
+    await expect(notifyBackupFailure('http://127.0.0.1:1/none', { error: 'x' })).resolves.toBeUndefined();
   });
 });
