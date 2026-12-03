@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { GatewayKey, ModelAlias } from '../types';
 import {
+  bulkRotateGatewayKeys,
   createGatewayKey,
   revokeGatewayKey,
   deleteGatewayKey,
@@ -19,6 +20,7 @@ import {
   setGatewayKeyExpiry,
   errorMessage,
 } from '../api';
+import { expiringSoon, expiryInfo } from '../tokenExpiry';
 import { Modal } from './Modal';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -46,6 +48,16 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
   const [expiryEditor, setExpiryEditor] = useState<{ id: string; name: string } | null>(null);
   const [expiryDays, setExpiryDays] = useState('30');
   const [isSavingExpiry, setIsSavingExpiry] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkConfirm, setBulkConfirm] = useState(false);
+  const [bulkTokens, setBulkTokens] = useState<Array<{ id: string; name: string; token: string }> | null>(null);
+
+  const activeKeys = gatewayKeys.filter((key) => key.is_active);
+  const expiringKeys = expiringSoon(activeKeys);
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id]));
+  };
 
   const togglePool = (pool: string) => {
     setAllowedPools((prev) =>
@@ -92,6 +104,23 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
         setNewlyCreatedToken(res.token);
       } else await deleteGatewayKey(pendingAction.id);
       setPendingAction(null);
+      onRefresh();
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    } finally {
+      setIsActing(false);
+    }
+  };
+
+  const handleBulkRotate = async () => {
+    if (selectedIds.length === 0) return;
+    setIsActing(true);
+    setErrorMsg(null);
+    try {
+      const res = await bulkRotateGatewayKeys(selectedIds);
+      setBulkTokens(res.rotated.map(({ id, name, token }) => ({ id, name, token })));
+      setSelectedIds([]);
+      setBulkConfirm(false);
       onRefresh();
     } catch (err) {
       setErrorMsg(errorMessage(err));
@@ -169,19 +198,59 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
         </div>
       </div>
 
+      {expiringKeys.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+        >
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+            {expiringKeys.length === 1
+              ? '1 active gateway key expires within 7 days.'
+              : `${expiringKeys.length} active gateway keys expire within 7 days.`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedIds(expiringKeys.map((key) => key.id))}
+            className="min-h-8 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-100 font-semibold transition-colors"
+          >
+            Select expiring keys
+          </button>
+        </div>
+      )}
+
       {/* Keys List */}
       <div className="bg-slate-900/60 rounded-xl border border-slate-800/80 overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-indigo-400" />
             <h2 className="text-sm font-bold text-white uppercase tracking-wider">Issued Gateway Tokens</h2>
           </div>
+          {selectedIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setBulkConfirm(true)}
+              className="min-h-8 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Rotate selected ({selectedIds.length})
+            </button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs font-mono">
             <thead>
               <tr className="bg-slate-950/60 text-slate-400 border-b border-slate-800 uppercase tracking-wider text-[11px]">
+                <th className="py-3 px-4 w-10">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all active gateway keys"
+                    checked={activeKeys.length > 0 && selectedIds.length === activeKeys.length}
+                    onChange={(event) => setSelectedIds(event.target.checked ? activeKeys.map((key) => key.id) : [])}
+                    className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0"
+                  />
+                </th>
                 <th className="py-3 px-4">Key Name</th>
                 <th className="py-3 px-4">Masked Token</th>
                 <th className="py-3 px-4">Status</th>
@@ -195,6 +264,16 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
             <tbody className="divide-y divide-slate-800/60">
               {gatewayKeys.map((k) => (
                 <tr key={k.id} className="hover:bg-slate-800/30 transition-colors">
+                  <td className="py-3 px-4">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select gateway key ${k.name}`}
+                      disabled={!k.is_active}
+                      checked={selectedIds.includes(k.id)}
+                      onChange={() => toggleSelected(k.id)}
+                      className="rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0 disabled:opacity-30"
+                    />
+                  </td>
                   <td className="py-3 px-4 font-sans font-semibold text-white">
                     {k.name}
                   </td>
@@ -230,11 +309,11 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
                     )}
                   </td>
                   <td className="py-3 px-4 text-slate-400">
-                    {k.expires_at ? (
-                      <span>{new Date(k.expires_at).toLocaleDateString()}</span>
-                    ) : (
-                      'Never'
-                    )}
+                    <span
+                      className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${expiryInfo(k.expires_at).className}`}
+                    >
+                      {expiryInfo(k.expires_at).label}
+                    </span>
                   </td>
                   <td className="py-3 px-4 text-slate-400">
                     {new Date(k.created_at).toLocaleDateString()}
@@ -486,6 +565,71 @@ export const GatewayKeysTab: React.FC<GatewayKeysTabProps> = ({ gatewayKeys, ali
           </div>
         </form>
       </Modal>
+
+      <Modal
+        open={bulkTokens !== null}
+        onClose={() => setBulkTokens(null)}
+        title="New gateway tokens — save them now"
+        widthClassName="max-w-2xl"
+      >
+        <div className="flex items-center gap-2 text-amber-300">
+          <AlertTriangle className="w-5 h-5" />
+          <span className="text-xs font-semibold">
+            Every previous token in this batch stops working immediately.
+          </span>
+        </div>
+        <p className="text-xs text-slate-300">
+          These are the only copies of the new secrets. Copy each one into the client or vault that
+          used the old token; they cannot be shown again.
+        </p>
+        <div className="space-y-2 max-h-72 overflow-y-auto">
+          {(bulkTokens ?? []).map((entry) => (
+            <div key={entry.id} className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
+              <div className="text-[11px] font-semibold text-slate-300">{entry.name}</div>
+              <div className="flex items-center justify-between gap-3 font-mono text-[11px] text-emerald-400 break-all">
+                <span>{entry.token}</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(entry.token)}
+                  aria-label={`Copy token for ${entry.name}`}
+                  className="min-h-8 min-w-8 p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white flex-shrink-0 inline-flex items-center justify-center"
+                >
+                  {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+          <button
+            type="button"
+            onClick={() =>
+              handleCopy((bulkTokens ?? []).map((entry) => `${entry.name}: ${entry.token}`).join('\n'))
+            }
+            className="min-h-8 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg inline-flex items-center gap-1.5"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copy all
+          </button>
+          <button
+            type="button"
+            onClick={() => setBulkTokens(null)}
+            className="min-h-8 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg"
+          >
+            I Have Saved Them
+          </button>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={bulkConfirm}
+        title="Rotate selected gateway keys?"
+        message={`${selectedIds.length} token${selectedIds.length === 1 ? '' : 's'} stop working immediately. The replacement tokens are shown once; scopes, limits and history stay with each key.`}
+        confirmLabel={`Rotate ${selectedIds.length}`}
+        busy={isActing}
+        onConfirm={() => { void handleBulkRotate(); }}
+        onCancel={() => setBulkConfirm(false)}
+      />
 
       <ConfirmDialog
         open={pendingAction !== null}

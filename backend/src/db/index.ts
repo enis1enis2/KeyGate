@@ -372,6 +372,34 @@ export const GatewayKeyRepo = {
     return res.changes > 0;
   },
 
+  // Applies every rotation or none: a partial bulk rotation would leave callers unsure which
+  // credentials were replaced, so the whole batch runs in one transaction.
+  rotateMany(
+    items: Array<{
+      id: string;
+      token_hash: string;
+      token_prefix: string;
+      token_suffix: string;
+      expires_at: number | null;
+    }>
+  ): string[] {
+    const db = getDb();
+    const stmt = db.prepare(`
+      UPDATE gateway_keys
+      SET token_hash = ?, token_prefix = ?, token_suffix = ?, expires_at = ?, updated_at = datetime('now')
+      WHERE id = ? AND is_active = 1
+    `);
+    const rotateAll = db.transaction((rows: typeof items) => {
+      const rotated: string[] = [];
+      for (const row of rows) {
+        const res = stmt.run(row.token_hash, row.token_prefix, row.token_suffix, row.expires_at, row.id);
+        if (res.changes > 0) rotated.push(row.id);
+      }
+      return rotated;
+    });
+    return rotateAll(items);
+  },
+
   setExpiry(id: string, expiresAt: number | null): boolean {
     const db = getDb();
     const res = db.prepare(`

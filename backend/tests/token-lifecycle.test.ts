@@ -126,6 +126,80 @@ describe('token lifecycle enabled', () => {
     expect((await app.inject({ method: 'GET', url: '/v1/models', headers: secondAuth })).statusCode).toBe(200);
   });
 
+  it('bulk rotates selected gateway keys and reports the ones it skipped', async () => {
+    const create = async (name: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/gateway-keys',
+        headers: { ...adminHeaders, 'content-type': 'application/json' },
+        payload: { name },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json() as { id: string; token: string };
+    };
+
+    const first = await create('bulk-a');
+    const second = await create('bulk-b');
+    const revoked = await create('bulk-c');
+    await app.inject({ method: 'POST', url: `/api/gateway-keys/${revoked.id}/revoke`, headers: adminHeaders });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/gateway-keys/bulk-rotate',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      payload: { ids: [first.id, second.id, revoked.id, 'missing-key'], expires_in_days: 3 },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      rotated: Array<{ id: string; token: string; expires_at: number | null }>;
+      skipped: string[];
+    };
+
+    expect(body.rotated).toHaveLength(2);
+    expect(body.rotated.map((entry) => entry.id).sort()).toEqual([first.id, second.id].sort());
+    expect(body.skipped).toEqual([revoked.id, 'missing-key']);
+    for (const entry of body.rotated) {
+      expect(entry.token).toMatch(/^kg-live_/);
+      expect(entry.expires_at).toBeGreaterThan(Date.now() + 2 * 86_400_000);
+    }
+
+    const firstAuth = { authorization: `Bearer ${first.token}` };
+    expect((await app.inject({ method: 'GET', url: '/v1/models', headers: firstAuth })).statusCode).toBe(401);
+    const replacement = body.rotated.find((entry) => entry.id === first.id)!.token;
+    expect(
+      (await app.inject({ method: 'GET', url: '/v1/models', headers: { authorization: `Bearer ${replacement}` } })).statusCode
+    ).toBe(200);
+  });
+
+  it('rotates the admin token making the request without a restart', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin-tokens',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      payload: { actor: 'self-rotate' },
+    });
+    expect(created.statusCode).toBe(200);
+    const { token: before } = created.json() as { token: string };
+
+    const rotated = await app.inject({
+      method: 'POST',
+      url: '/api/admin-tokens/self/rotate',
+      headers: { authorization: `Bearer ${before}`, 'content-type': 'application/json' },
+      payload: {},
+    });
+    expect(rotated.statusCode).toBe(200);
+    const { token: after } = rotated.json() as { token: string };
+    expect(after).not.toBe(before);
+
+    // Same process, no restart: the store rejects the old value and accepts the new one.
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/audit', headers: { authorization: `Bearer ${before}` } })).statusCode
+    ).toBe(401);
+    expect(
+      (await app.inject({ method: 'GET', url: '/api/audit', headers: { authorization: `Bearer ${after}` } })).statusCode
+    ).toBe(200);
+  });
+
   it('expires and revokes gateway keys through the lifecycle API', async () => {
     const created = await app.inject({
       method: 'POST',

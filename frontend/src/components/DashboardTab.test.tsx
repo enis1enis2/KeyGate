@@ -66,7 +66,7 @@ const aliases = [
 
 const renderTab = (onRefresh = vi.fn(), tabStats: DashboardStats | null = stats, tabKeys = keys) =>
   render(
-    <DashboardTab stats={tabStats} keys={tabKeys} aliases={aliases} onRefresh={onRefresh} />
+    <DashboardTab stats={tabStats} keys={tabKeys} aliases={aliases} gatewayKeys={[]} onRefresh={onRefresh} />
   );
 
 beforeEach(() => {

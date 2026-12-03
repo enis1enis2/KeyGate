@@ -11,17 +11,19 @@ import {
   Wallet,
   DollarSign
 } from 'lucide-react';
-import type { DashboardStats, ApiKeyItem, ModelAlias } from '../types';
+import type { DashboardStats, ApiKeyItem, ModelAlias, GatewayKey } from '../types';
 import { updateKey } from '../api';
+import { expiringSoon } from '../tokenExpiry';
 
 interface DashboardTabProps {
   stats: DashboardStats | null;
   keys: ApiKeyItem[];
   aliases: ModelAlias[];
+  gatewayKeys: GatewayKey[];
   onRefresh: () => void;
 }
 
-export const DashboardTab: React.FC<DashboardTabProps> = ({ stats, keys, aliases, onRefresh }) => {
+export const DashboardTab: React.FC<DashboardTabProps> = ({ stats, keys, aliases, gatewayKeys, onRefresh }) => {
   const [resettingId, setResettingId] = React.useState<string | null>(null);
   const [now, setNow] = React.useState(() => Date.now());
 
@@ -29,6 +31,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ stats, keys, aliases
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const expiringKeys = expiringSoon(gatewayKeys);
 
   const handleResetCircuit = async (keyId: string) => {
     setResettingId(keyId);
@@ -73,6 +77,21 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ stats, keys, aliases
           Refresh Stats
         </button>
       </div>
+
+      {expiringKeys.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+        >
+          <ShieldAlert className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <span>
+            {expiringKeys.length === 1
+              ? '1 gateway key expires within 7 days.'
+              : `${expiringKeys.length} gateway keys expire within 7 days.`}{' '}
+            Rotate them from Gateway Keys before clients start failing.
+          </span>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

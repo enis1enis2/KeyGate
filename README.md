@@ -174,8 +174,14 @@ answer.
   New keys and rotations default to `KEYGATE_TOKEN_TTL_DAYS`; `expires_in_days: 0` means never.
 - When the flag is off, admin auth remains env-only and the lifecycle endpoints answer `403`.
 
-If the only admin token has expired, recover by setting a new `KEYGATE_ADMIN_TOKEN` and restarting
-(the new hash is seeded automatically), or disable the lifecycle flag to return to env-only auth.
+- The console flags credentials that expire within 7 days, supports rotating several gateway keys
+  in one verified batch, and lets the session rotate its own admin token without a restart.
+- If the only admin token has expired, recover by setting a new `KEYGATE_ADMIN_TOKEN` and restarting
+  (the new hash is seeded automatically), or disable the lifecycle flag to return to env-only auth.
+
+See [`docs/token-lifecycle.md`](docs/token-lifecycle.md) for the enablement checklist, bulk rotation,
+recovery scenarios and rollback caveats (including that env tokens regain validity when the feature
+is disabled).
 
 ## API reference
 
@@ -229,8 +235,10 @@ Audit Trail**.
 | `/api/gateway-keys/{id}` | `DELETE` | Permanently delete a key record |
 | `/api/gateway-keys/{id}/revoke` | `POST` | Revoke a key; its bearer token is rejected immediately |
 | `/api/gateway-keys/{id}/rotate`, `/expiry` | `POST` | Rotate a key's bearer token or set its expiry (lifecycle enabled) |
+| `/api/gateway-keys/bulk-rotate` | `POST` | Rotate up to 100 selected keys atomically; returns each new token once |
 | `/api/admin-tokens` | `GET`, `POST` | List or issue database-backed admin tokens (lifecycle enabled) |
 | `/api/admin-tokens/{id}/rotate`, `/revoke`, `/expiry` | `POST` | Rotate, revoke or set expiry on an admin token (lifecycle enabled) |
+| `/api/admin-tokens/self/rotate` | `POST` | Rotate the token making the request, taking effect immediately without a restart |
 | `/api/logs` | `GET` | Filterable request traces with status, provider, model, endpoint and cost |
 | `/api/history` | `GET` | Stored prompt/completion history (when `HISTORY_ENABLED=true`) |
 | `/api/history/pools` | `GET` | Pools that have stored history |

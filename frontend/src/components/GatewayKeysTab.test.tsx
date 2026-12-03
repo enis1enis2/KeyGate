@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GatewayKey } from '../types';
 import { GatewayKeysTab } from './GatewayKeysTab';
-import { revokeGatewayKey, rotateGatewayKey, setGatewayKeyExpiry } from '../api';
+import { bulkRotateGatewayKeys, revokeGatewayKey, rotateGatewayKey, setGatewayKeyExpiry } from '../api';
 
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>();
@@ -13,6 +13,7 @@ vi.mock('../api', async (importOriginal) => {
     revokeGatewayKey: vi.fn(),
     deleteGatewayKey: vi.fn(),
     rotateGatewayKey: vi.fn(),
+    bulkRotateGatewayKeys: vi.fn(),
     setGatewayKeyExpiry: vi.fn(),
   };
 });
@@ -20,6 +21,7 @@ vi.mock('../api', async (importOriginal) => {
 const mockRotate = vi.mocked(rotateGatewayKey);
 const mockSetExpiry = vi.mocked(setGatewayKeyExpiry);
 const mockRevoke = vi.mocked(revokeGatewayKey);
+const mockBulkRotate = vi.mocked(bulkRotateGatewayKeys);
 
 const keys: GatewayKey[] = [
   {
@@ -43,6 +45,7 @@ beforeEach(() => {
   mockRevoke.mockResolvedValue(true);
   mockRotate.mockResolvedValue({ token: 'kg-live-new-secret', id: 'k1', name: 'Production Agent', expires_at: null });
   mockSetExpiry.mockResolvedValue({ success: true, expires_at: null });
+  mockBulkRotate.mockResolvedValue({ rotated: [], skipped: [] });
 });
 
 describe('GatewayKeysTab lifecycle controls', () => {
@@ -79,6 +82,34 @@ describe('GatewayKeysTab lifecycle controls', () => {
 
     await waitFor(() => expect(mockSetExpiry).toHaveBeenCalledWith('k1', 45));
     await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+  });
+
+  it('bulk rotates selected keys and reveals every replacement token once', async () => {
+    const user = userEvent.setup();
+    const second: GatewayKey = {
+      ...keys[0]!,
+      id: 'k2',
+      name: 'Expiring Agent',
+      expires_at: Date.now() + 2 * 86_400_000,
+    };
+    mockBulkRotate.mockResolvedValue({
+      rotated: [
+        { id: 'k1', name: 'Production Agent', token: 'kg-live-bulk-one', expires_at: null },
+        { id: 'k2', name: 'Expiring Agent', token: 'kg-live-bulk-two', expires_at: null },
+      ],
+      skipped: [],
+    });
+
+    render(<GatewayKeysTab gatewayKeys={[keys[0]!, second]} aliases={[]} onRefresh={vi.fn()} />);
+
+    expect(screen.getByText(/1 active gateway key expires within 7 days/)).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Select gateway key Expiring Agent'));
+    await user.click(screen.getByRole('button', { name: 'Rotate selected (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Rotate 1' }));
+
+    expect(await screen.findByText('kg-live-bulk-two')).toBeInTheDocument();
+    expect(screen.getByText('kg-live-bulk-one')).toBeInTheDocument();
+    expect(mockBulkRotate).toHaveBeenCalledWith(['k2']);
   });
 
   it('revokes an active key', async () => {

@@ -113,6 +113,50 @@ async function rotateGatewayKey(request: FastifyRequest, reply: FastifyReply) {
   });
 }
 
+// Rotates several keys in one request. Operators use this to replace every credential that
+// expires within the warning window without issuing N separate calls; the response carries each
+// new token exactly once, like a single rotation.
+async function bulkRotateGatewayKeys(request: FastifyRequest, reply: FastifyReply) {
+  const blocked = lifecycleDisabled(reply);
+  if (blocked) return blocked;
+
+  const body = request.body as { ids: string[]; expires_in_days?: number };
+  const ids = [...new Set(body.ids)];
+  const expiresAt = expiresAtFromDays(body.expires_in_days);
+  const names = new Map(GatewayKeyRepo.getAll().map((key) => [key.id, key.name]));
+
+  const generated = ids.map((id) => {
+    const token = generateGatewayToken('kg-live');
+    return {
+      id,
+      name: names.get(id) ?? '',
+      token_hash: token.tokenHash,
+      token_prefix: token.tokenPrefix,
+      token_suffix: token.tokenSuffix,
+      expires_at: expiresAt,
+      rawToken: token.rawToken,
+    };
+  });
+
+  const rotatedIds = new Set(GatewayKeyRepo.rotateMany(generated));
+  const rotated = generated
+    .filter((entry) => rotatedIds.has(entry.id))
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      token: entry.rawToken,
+      masked_token: maskToken(entry.token_prefix, entry.token_suffix),
+      expires_at: entry.expires_at,
+    }));
+
+  request.log.info({ count: rotated.length }, 'Gateway keys bulk rotated');
+  return reply.send({
+    success: true,
+    rotated,
+    skipped: ids.filter((id) => !rotatedIds.has(id)),
+  });
+}
+
 // Set or clear expiry on an existing key. 0 means "never expires".
 async function setGatewayKeyExpiry(request: FastifyRequest, reply: FastifyReply) {
   const blocked = lifecycleDisabled(reply);
@@ -163,6 +207,23 @@ export const gatewayKeysRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     createGatewayKey
+  );
+
+  fastify.post<{ Body: { ids: string[]; expires_in_days?: number } }>(
+    '/api/gateway-keys/bulk-rotate',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['ids'],
+          properties: {
+            ids: { type: 'array', minItems: 1, maxItems: 100, items: trimmedString(64) },
+            expires_in_days: ttlDaysProperty,
+          },
+        },
+      },
+    },
+    bulkRotateGatewayKeys
   );
 
   fastify.post<{ Params: { id: string }; Body: { expires_in_days?: number } }>(

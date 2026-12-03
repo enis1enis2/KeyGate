@@ -31,7 +31,7 @@ declare module 'fastify' {
   }
 }
 
-function readBearerToken(request: FastifyRequest): string | null {
+export function readBearerToken(request: FastifyRequest): string | null {
   const header = request.headers.authorization;
   if (!header) return null;
   // RFC 9110: auth schemes are case-insensitive, so `bearer x` and `BEARER x` are valid.

@@ -121,6 +121,15 @@ export interface GatewayKey {
   created_at: string;
 }
 
+export interface AdminToken {
+  id: string;
+  actor: string;
+  masked_token: string;
+  is_active: boolean;
+  expires_at: number | null;
+  created_at: string;
+}
+
 export interface ChatHistoryEntry {
   id: string;
   trace_id: string;

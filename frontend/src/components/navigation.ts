@@ -9,6 +9,7 @@ import {
   History,
   FileText,
   ScrollText,
+  ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -48,6 +49,7 @@ export const NAV_SECTIONS: NavSection[] = [
     label: 'Access',
     items: [
       { id: 'gateway', label: 'Gateway Keys', icon: Lock },
+      { id: 'admin-tokens', label: 'Admin Tokens', icon: ShieldCheck },
       { id: 'playground', label: 'Playground', icon: MessageSquare },
     ],
   },

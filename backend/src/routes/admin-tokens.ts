@@ -2,7 +2,8 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'crypto';
 import { isValidAdminActorName } from '../config.js';
 import { AdminTokenRepo } from '../db/index.js';
-import { generateGatewayToken } from '../crypto.js';
+import { readBearerToken } from '../auth.js';
+import { generateGatewayToken, hashToken } from '../crypto.js';
 import { idParams, trimmedString } from './schemas.js';
 import {
   MAX_TTL_DAYS,
@@ -105,6 +106,43 @@ async function rotateAdminToken(request: FastifyRequest, reply: FastifyReply) {
   });
 }
 
+// Rotates the credential that made this request, without a restart and without needing its id.
+// The console uses it to replace its own admin token; the store is read on every request, so the
+// old value is rejected on the very next call.
+async function rotateOwnAdminToken(request: FastifyRequest, reply: FastifyReply) {
+  const blocked = lifecycleDisabled(reply);
+  if (blocked) return blocked;
+
+  const rawToken = readBearerToken(request);
+  const existing = rawToken ? AdminTokenRepo.getByHash(hashToken(rawToken)) : null;
+  if (!existing) {
+    return reply.status(401).send({ error: 'Presented admin token is no longer active.' });
+  }
+
+  const body = (request.body ?? {}) as { expires_in_days?: number };
+  const token = generateGatewayToken('kg-admin');
+  const expiresAt = expiresAtFromDays(body.expires_in_days);
+  const rotated = AdminTokenRepo.rotate(existing.id, {
+    token_hash: token.tokenHash,
+    token_prefix: token.tokenPrefix,
+    token_suffix: token.tokenSuffix,
+    expires_at: expiresAt,
+  });
+  if (!rotated) {
+    return reply.status(404).send({ error: 'Admin token not found or already revoked.' });
+  }
+
+  request.log.info({ actor: existing.actor, adminTokenId: existing.id }, 'Admin token self-rotated');
+  return reply.send({
+    success: true,
+    id: existing.id,
+    actor: existing.actor,
+    token: token.rawToken,
+    masked_token: maskToken(token.tokenPrefix, token.tokenSuffix),
+    expires_at: expiresAt,
+  });
+}
+
 async function setAdminTokenExpiry(request: FastifyRequest, reply: FastifyReply) {
   const blocked = lifecycleDisabled(reply);
   if (blocked) return blocked;
@@ -145,6 +183,16 @@ export const adminTokensRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     createAdminToken
+  );
+
+  fastify.post<{ Body: { expires_in_days?: number } }>(
+    '/api/admin-tokens/self/rotate',
+    {
+      schema: {
+        body: { type: 'object', properties: { expires_in_days: ttlDaysProperty } },
+      },
+    },
+    rotateOwnAdminToken
   );
 
   fastify.post<{ Params: { id: string }; Body: { expires_in_days?: number } }>(
