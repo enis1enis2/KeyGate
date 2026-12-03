@@ -504,17 +504,54 @@ export function cloneDatabase(srcPath: string, destPath: string): string {
   return destPath;
 }
 
+/**
+ * Best-effort check whether the gateway is running against `dbPath`.
+ *
+ * Limitation: this is NOT a reliable mutex. It combines two weak signals:
+ *   1. A lock file (`<dbPath>.lock`) written by the gateway on boot and removed on
+ *      shutdown. A stale lock (crash, kill -9, container restart) can make this
+ *      return true even when no process is alive; we mitigate by checking the
+ *      recorded PID's liveness, but a recycled PID or a non-cooperating process
+ *      can still fool it.
+ *   2. A best-effort busy_timeout probe that tries to acquire a write lock
+ *      (BEGIN IMMEDIATE) within ~100ms. This only detects an active writer; a
+ *      service that is idle (no open write transaction) will not be detected, and
+ *      a locked database from any other tool will be reported as "running".
+ *
+ * Treat a `true` result as "do not touch" and a `false` result as "probably safe";
+ * never rely on it for correctness of data operations.
+ */
 export function isServiceRunning(dbPath: string): boolean {
   const lock = `${dbPath}.lock`;
-  if (fs.existsSync(lock)) return true;
+  if (fs.existsSync(lock)) {
+    try {
+      const pid = parseInt(fs.readFileSync(lock, 'utf8').trim(), 10);
+      if (!Number.isNaN(pid) && pid > 0) {
+        try { process.kill(pid, 0); return true; } catch { /* stale lock, fall through */ }
+      }
+    } catch { /* ignore read errors, fall through */ }
+  }
+  if (!fs.existsSync(dbPath)) return false;
   try {
     const db = new Database(dbPath, { fileMustExist: true });
     db.pragma('busy_timeout = 100');
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('ROLLBACK');
     db.close();
     return false;
   } catch {
     return true;
   }
+}
+
+export function acquireServiceLock(dbPath: string): void {
+  const lock = `${dbPath}.lock`;
+  try { fs.writeFileSync(lock, String(process.pid)); } catch { /* best-effort */ }
+}
+
+export function releaseServiceLock(dbPath: string): void {
+  const lock = `${dbPath}.lock`;
+  try { fs.unlinkSync(lock); } catch { /* best-effort */ }
 }
 
 export function backupJournalPath(dbPath: string): string {

@@ -1,11 +1,12 @@
 import { CONFIG } from './config.js';
 import { getDb, closeDb } from './db/index.js';
-import { startBackupScheduler, stopBackupScheduler } from './db/backup.js';
+import { acquireServiceLock, releaseServiceLock, startBackupScheduler, stopBackupScheduler } from './db/backup.js';
 import { seedInitialData } from './db/seed.js';
 import { buildServer, startRetentionCron } from './server.js';
 
 async function main() {
   console.log('[KeyGate] Initializing database...');
+  acquireServiceLock(CONFIG.dbPath);
   getDb();
 
   console.log('[KeyGate] Checking and seeding initial providers & aliases...');
@@ -49,6 +50,7 @@ async function main() {
     try {
       await server.close();
       closeDb();
+      releaseServiceLock(CONFIG.dbPath);
       console.log('[KeyGate] Shutdown complete. Goodbye!');
       process.exit(0);
     } catch (err) {
