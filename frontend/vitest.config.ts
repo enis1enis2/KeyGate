@@ -19,20 +19,20 @@ export default defineConfig({
       // client and shared UI rather than ~1.5k lines of mock fixtures.
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/types.ts', 'src/main.tsx', 'src/demo/**'],
       // Ratchet, not a target: the suite covers the shared dialogs, the API client, the app shell
-      // (auth gate and polling loop) and the three smallest tab screens (Pricing, Logs, History),
-      // so the floor sits just under measured coverage (42.14 / 34.67 / 38.42 / 43.01) and fails on
-      // any regression. The per-file floor keeps the API client — where the auth and error handling
-      // lives — from being diluted by the still-untested screens.
+      // (auth gate and polling loop) and every console tab screen, so the floor sits just under
+      // measured coverage (72.83 / 63.94 / 61.57 / 75.14) and fails on any regression. The
+      // per-file floor keeps the API client — where the auth and error handling lives — from being
+      // diluted by its many untested paths.
       thresholds: {
-        statements: 36,
-        branches: 29,
-        functions: 33,
-        lines: 36,
+        statements: 68,
+        branches: 58,
+        functions: 56,
+        lines: 70,
         'src/api.ts': {
-          statements: 45,
-          branches: 36,
+          statements: 48,
+          branches: 43,
           functions: 44,
-          lines: 46,
+          lines: 50,
         },
       },
     },
