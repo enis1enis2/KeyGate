@@ -1,5 +1,6 @@
 import { CONFIG } from './config.js';
 import { getDb, closeDb } from './db/index.js';
+import { startBackupScheduler, stopBackupScheduler } from './db/backup.js';
 import { seedInitialData } from './db/seed.js';
 import { buildServer, startRetentionCron } from './server.js';
 
@@ -12,6 +13,10 @@ async function main() {
 
   const server = await buildServer();
   const retentionTimer = startRetentionCron();
+  startBackupScheduler(CONFIG.dbPath, CONFIG.backup.intervalHours, CONFIG.backup.retentionCount, CONFIG.backup.retentionDays);
+  if (CONFIG.backup.intervalHours > 0) {
+    console.log(`[Backup] Scheduled backups every ${CONFIG.backup.intervalHours}h, keeping ${CONFIG.backup.retentionCount} (max ${CONFIG.backup.retentionDays}d).`);
+  }
 
   // Run initial retention prune on boot
   try {
@@ -40,6 +45,7 @@ async function main() {
   const handleShutdown = async (signal: string) => {
     console.log(`\n[KeyGate] Received ${signal}. Gracefully shutting down...`);
     clearInterval(retentionTimer);
+    stopBackupScheduler();
     try {
       await server.close();
       closeDb();

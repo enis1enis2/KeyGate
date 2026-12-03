@@ -47,10 +47,13 @@ COPY --from=backend-deps /app/backend/package*.json ./
 COPY --from=backend-builder /app/backend/dist ./dist
 COPY --from=frontend-builder /app/backend/public ./public
 COPY providers /app/providers
+COPY docker-entrypoint.sh /app/backend/docker-entrypoint.sh
 
 # The SQLite directory must be writable by the unprivileged runtime user. A bind mount from the
 # host keeps its own ownership, so Linux users must pre-create it as uid 1000 (see README).
 RUN mkdir -p /app/data && chown -R node:node /app/data
+
+RUN chmod +x /app/backend/docker-entrypoint.sh
 
 USER node
 
@@ -61,4 +64,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exitCode = r.ok ? 0 : 1).catch(() => process.exitCode = 1)"
 
-CMD ["node", "dist/index.js"]
+ENTRYPOINT ["/app/backend/docker-entrypoint.sh"]

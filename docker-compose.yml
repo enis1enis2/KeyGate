@@ -40,6 +40,12 @@ services:
       # Outbound egress policy for provider fetches.
       - KEYGATE_EGRESS_POLICY=${KEYGATE_EGRESS_POLICY:-any}
       - KEYGATE_EGRESS_ALLOWLIST=${KEYGATE_EGRESS_ALLOWLIST:-}
+      # Backup settings.
+      - KEYGATE_BACKUP_INTERVAL_HOURS=${KEYGATE_BACKUP_INTERVAL_HOURS:-0}
+      - KEYGATE_BACKUP_RETENTION_COUNT=${KEYGATE_BACKUP_RETENTION_COUNT:-7}
+      - KEYGATE_BACKUP_RETENTION_DAYS=${KEYGATE_BACKUP_RETENTION_DAYS:-30}
+      - KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE=${KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE:-false}
+      - KEYGATE_BACKUP_PASSPHRASE=${KEYGATE_BACKUP_PASSPHRASE:-}
       # Circuit breaker tuning.
       - CB_FAILURE_THRESHOLD=${CB_FAILURE_THRESHOLD:-3}
       - CB_SUCCESS_RATE_THRESHOLD=${CB_SUCCESS_RATE_THRESHOLD:-0.7}
@@ -55,3 +61,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Optional: continuous replication via litestream (uncomment to enable).
+  # Provides RPO of seconds by replicating the SQLite WAL to S3/R2.
+  # See README "Backup and restore" -> "Continuous replication (litestream)".
+  # ---------------------------------------------------------------------------
+  # litestream:
+  #   image: litestream/litestream:latest
+  #   container_name: keygate-litestream
+  #   restart: unless-stopped
+  #   command: replicate
+  #   volumes:
+  #     - ./data:/data
+  #     - ./litestream.yml:/etc/litestream.yml:ro
+  #   depends_on:
+  #     - keygate

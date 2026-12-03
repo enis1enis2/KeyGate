@@ -5,7 +5,7 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { CURRENT_KEY_VERSION } from '../crypto.js';
 import { SCHEMA_SQL } from './schema.js';
-import { snapshotBeforeMigration } from './backup.js';
+import { lastBackupInfo, snapshotBeforeMigration } from './backup.js';
 import { CURRENT_SCHEMA_VERSION, runMigrations } from './migrations.js';
 import type { 
   ApiKeyRecord, 
@@ -52,7 +52,19 @@ export function getDb(): Database.Database {
   // protect; a database already on the current version has no pending migration.
   const existed = fs.existsSync(CONFIG.dbPath) && fs.statSync(CONFIG.dbPath).size > 0;
   dbInstance = new Database(CONFIG.dbPath);
+  dbInstance.pragma('busy_timeout = 5000');
   const schemaVersion = dbInstance.pragma('user_version', { simple: true }) as number;
+  if (existed && schemaVersion < CURRENT_SCHEMA_VERSION && CONFIG.backup.requiredBeforeMigrate) {
+    const info = lastBackupInfo(path.dirname(CONFIG.dbPath));
+    const maxAgeMs = CONFIG.backup.requiredWithinHours * 60 * 60 * 1000;
+    if (info.ageMs === null || info.ageMs > maxAgeMs) {
+      dbInstance.close();
+      dbInstance = null;
+      throw new Error(
+        `[Backup] Refusing to migrate: no backup newer than ${CONFIG.backup.requiredWithinHours}h found (last: ${info.path ?? 'none'}).`
+      );
+    }
+  }
   if (existed && schemaVersion < CURRENT_SCHEMA_VERSION) {
     try {
       const snapshot = snapshotBeforeMigration(dbInstance, CONFIG.dbPath);
