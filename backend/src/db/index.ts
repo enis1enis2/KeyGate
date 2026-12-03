@@ -5,7 +5,8 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { CURRENT_KEY_VERSION } from '../crypto.js';
 import { SCHEMA_SQL } from './schema.js';
-import { runMigrations } from './migrations.js';
+import { snapshotBeforeMigration } from './backup.js';
+import { CURRENT_SCHEMA_VERSION, runMigrations } from './migrations.js';
 import type { 
   ApiKeyRecord, 
   ModelAliasRecord, 
@@ -47,7 +48,24 @@ export function getDb(): Database.Database {
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  // Snapshot an existing database before anything can change it. A fresh file has nothing to
+  // protect; a database already on the current version has no pending migration.
+  const existed = fs.existsSync(CONFIG.dbPath) && fs.statSync(CONFIG.dbPath).size > 0;
   dbInstance = new Database(CONFIG.dbPath);
+  const schemaVersion = dbInstance.pragma('user_version', { simple: true }) as number;
+  if (existed && schemaVersion < CURRENT_SCHEMA_VERSION) {
+    try {
+      const snapshot = snapshotBeforeMigration(dbInstance, CONFIG.dbPath);
+      console.log(`[Backup] Pre-migration snapshot written to ${snapshot}`);
+    } catch (err) {
+      dbInstance.close();
+      dbInstance = null;
+      throw new Error(
+        `Pre-migration snapshot failed, refusing to migrate: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
   dbInstance.exec(SCHEMA_SQL);
   runMigrations(dbInstance);
 
