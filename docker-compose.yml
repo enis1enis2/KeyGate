@@ -46,15 +46,11 @@ services:
       - CB_BASE_COOLDOWN_MS=${CB_BASE_COOLDOWN_MS:-5000}
       - CB_MAX_COOLDOWN_MS=${CB_MAX_COOLDOWN_MS:-300000}
       - CB_QUOTA_COOLDOWN_MS=${CB_QUOTA_COOLDOWN_MS:-86400000}
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
     volumes:
       - ./data:/app/data
       - ./providers:/app/providers:ro
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exitCode = r.ok ? 0 : 1).catch(() => process.exitCode = 1)"]
       interval: 15s
       timeout: 5s
       retries: 3
