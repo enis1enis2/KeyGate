@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import path from 'path';
 import fs from 'fs';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import {
   backupDatabase,
   backupDatabaseWithProgress,
@@ -102,10 +102,12 @@ try {
       finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
     }
     if (uploadCmd) {
-      const cmd = uploadCmd.includes('{}')
-        ? uploadCmd.replace(/\{\}/g, JSON.stringify(finalFile))
-        : `${uploadCmd} ${JSON.stringify(finalFile)}`;
-      execSync(cmd, { stdio: 'inherit' });
+      const tokens = uploadCmd.split(/\s+/).filter(Boolean);
+      const argv = uploadCmd.includes('{}')
+        ? tokens.map((t) => (t === '{}' ? finalFile : t))
+        : [...tokens, finalFile];
+      if (argv.length === 0) throw new Error('Empty --upload-cmd');
+      execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
     }
     appendBackupJournal(dbPath, { action: 'backup', file: finalFile, profile, compress, encrypt });
     console.log(`Backup written and verified: ${finalFile}`);
