@@ -1,10 +1,12 @@
 import { CONFIG } from './config.js';
 import { getDb, closeDb } from './db/index.js';
+import { acquireServiceLock, releaseServiceLock, startBackupScheduler, stopBackupScheduler } from './db/backup.js';
 import { seedInitialData } from './db/seed.js';
 import { buildServer, startRetentionCron } from './server.js';
 
 async function main() {
   console.log('[KeyGate] Initializing database...');
+  acquireServiceLock(CONFIG.dbPath);
   getDb();
 
   console.log('[KeyGate] Checking and seeding initial providers & aliases...');
@@ -12,6 +14,10 @@ async function main() {
 
   const server = await buildServer();
   const retentionTimer = startRetentionCron();
+  startBackupScheduler(CONFIG.dbPath, CONFIG.backup.intervalHours, CONFIG.backup.retentionCount, CONFIG.backup.retentionDays);
+  if (CONFIG.backup.intervalHours > 0) {
+    console.log(`[Backup] Scheduled backups every ${CONFIG.backup.intervalHours}h, keeping ${CONFIG.backup.retentionCount} (max ${CONFIG.backup.retentionDays}d).`);
+  }
 
   // Run initial retention prune on boot
   try {
@@ -40,9 +46,11 @@ async function main() {
   const handleShutdown = async (signal: string) => {
     console.log(`\n[KeyGate] Received ${signal}. Gracefully shutting down...`);
     clearInterval(retentionTimer);
+    stopBackupScheduler();
     try {
       await server.close();
       closeDb();
+      releaseServiceLock(CONFIG.dbPath);
       console.log('[KeyGate] Shutdown complete. Goodbye!');
       process.exit(0);
     } catch (err) {

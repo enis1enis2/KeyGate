@@ -260,6 +260,14 @@ export const CONFIG = {
     enabled: parseBool('KEYGATE_TOKEN_LIFECYCLE_ENABLED', false),
     defaultTtlDays: parseNonNegativeInt('KEYGATE_TOKEN_TTL_DAYS', 30),
   } satisfies TokenLifecycleConfig,
+  backup: {
+    intervalHours: parseNonNegativeInt('KEYGATE_BACKUP_INTERVAL_HOURS', 0),
+    retentionCount: parsePositiveInt('KEYGATE_BACKUP_RETENTION_COUNT', 7),
+    retentionDays: parseNonNegativeInt('KEYGATE_BACKUP_RETENTION_DAYS', 30),
+    requiredBeforeMigrate: parseBool('KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE', false),
+    requiredWithinHours: parseNonNegativeInt('KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS', 24),
+    passphrase: process.env.KEYGATE_BACKUP_PASSPHRASE || '',
+  },
   logLevel: process.env.LOG_LEVEL || 'info',
   metricsRetentionDays: parsePositiveInt('METRICS_RETENTION_DAYS', 30),
   // DECISION: Chat prompt/response history is opt-out because it may contain private data.
