@@ -6,7 +6,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { SCHEMA_SQL } from '../src/db/schema.js';
 import {
+  anonymizeBackup,
   backupDatabase,
+  cloneDatabase,
+  deepVerify,
+  diffBackups,
   listPreMigrationSnapshots,
   restoreDatabase,
   snapshotBeforeMigration,
@@ -144,5 +148,47 @@ describe('SQLite backup and restore', () => {
     closeDb();
     getDb();
     expect(listPreMigrationSnapshots(CONFIG.dbPath)).toHaveLength(1);
+  });
+});
+
+describe('Extended backup features', () => {
+  it('deep verifies a valid backup', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const result = deepVerify(backup);
+    expect(result.ok).toBe(true);
+    expect(result.foreignKeyErrors).toHaveLength(0);
+    expect(result.invariantErrors).toHaveLength(0);
+  });
+
+  it('clones a database and preserves rows', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const clone = path.join(dir, 'clone.sqlite');
+    cloneDatabase(dbPath, clone);
+    expect(providerIds(clone)).toEqual(['p1']);
+  });
+
+  it('anonymizes a backup', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const anon = path.join(dir, 'anon.sqlite');
+    anonymizeBackup(backup, anon);
+    const v = verifyBackup(anon);
+    expect(v.ok).toBe(true);
+  });
+
+  it('diffs two backups', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const b1 = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const diff = diffBackups(b1, b1);
+    expect(diff.providers).toEqual({ a: 1, b: 1 });
   });
 });
