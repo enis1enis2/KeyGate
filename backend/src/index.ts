@@ -14,7 +14,7 @@ async function main() {
 
   const server = await buildServer();
   const retentionTimer = startRetentionCron();
-  startBackupScheduler(CONFIG.dbPath, CONFIG.backup.intervalHours, CONFIG.backup.retentionCount, CONFIG.backup.retentionDays);
+  startBackupScheduler(CONFIG.dbPath, CONFIG.backup.intervalHours, CONFIG.backup.retentionCount, CONFIG.backup.retentionDays, CONFIG.backup.gfs.monthly, CONFIG.backup.gfs.yearly, CONFIG.backup.alertWebhook);
   if (CONFIG.backup.intervalHours > 0) {
     console.log(`[Backup] Scheduled backups every ${CONFIG.backup.intervalHours}h, keeping ${CONFIG.backup.retentionCount} (max ${CONFIG.backup.retentionDays}d).`);
   }

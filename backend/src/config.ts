@@ -267,6 +267,13 @@ export const CONFIG = {
     requiredBeforeMigrate: parseBool('KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE', false),
     requiredWithinHours: parseNonNegativeInt('KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS', 24),
     passphrase: process.env.KEYGATE_BACKUP_PASSPHRASE || '',
+    alertWebhook: process.env.KEYGATE_BACKUP_ALERT_WEBHOOK || '',
+    gfs: {
+      daily: parseNonNegativeInt('KEYGATE_BACKUP_GFS_DAILY', 7),
+      weekly: parseNonNegativeInt('KEYGATE_BACKUP_GFS_WEEKLY', 4),
+      monthly: parseNonNegativeInt('KEYGATE_BACKUP_GFS_MONTHLY', 12),
+      yearly: parseNonNegativeInt('KEYGATE_BACKUP_GFS_YEARLY', 3),
+    },
   },
   logLevel: process.env.LOG_LEVEL || 'info',
   metricsRetentionDays: parsePositiveInt('METRICS_RETENTION_DAYS', 30),
