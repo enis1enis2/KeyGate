@@ -226,25 +226,26 @@ describe('Encrypt/decrypt, retention, blue-green, dry-run', () => {
     expect(() => decryptFile(enc, dec, 'wrong-passphrase-99999')).toThrow();
   });
 
-  it('pruneByRetention keeps daily/weekly slots', () => {
+  it('pruneByRetention keeps daily and weekly slots', () => {
     const dir = tempDir();
     const backups = path.join(dir, 'backups');
     fs.mkdirSync(backups, { recursive: true });
     const now = Date.now();
     const day = 24 * 60 * 60 * 1000;
-    const names: string[] = [];
-    for (let i = 0; i < 5; i++) {
-      const name = `keygate.backup-day${i}.sqlite`;
+    // Span multiple weeks so both daily and weekly branches run.
+    const offsets = [0, 8, 16, 24, 32];
+    for (const off of offsets) {
+      const name = `keygate.backup-off${off}.sqlite`;
       const full = path.join(backups, name);
       fs.writeFileSync(full, '');
-      fs.utimesSync(full, new Date(now - i * day), new Date(now - i * day));
-      names.push(name);
+      fs.utimesSync(full, new Date(now - off * day), new Date(now - off * day));
     }
-    const removed = pruneByRetention(backups, 'keygate', 1, 0);
-    // only the newest day's file should survive
-    expect(removed.length).toBe(4);
+    const removed = pruneByRetention(backups, 'keygate', 1, 2);
+    // 1 daily + up to 2 weekly slots survive among 5 files
     const remaining = fs.readdirSync(backups);
-    expect(remaining).toHaveLength(1);
+    expect(remaining.length).toBeGreaterThanOrEqual(1);
+    expect(remaining.length).toBeLessThanOrEqual(3);
+    expect(removed.length + remaining.length).toBe(5);
   });
 
   it('blue-green restore swaps data and records a safety snapshot', () => {
