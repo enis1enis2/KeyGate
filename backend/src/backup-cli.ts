@@ -1,0 +1,226 @@
+import 'dotenv/config';
+import path from 'path';
+import fs from 'fs';
+import { execFileSync } from 'child_process';
+import {
+  backupDatabase,
+  backupDatabaseWithProgress,
+  restoreDatabase,
+  blueGreenRestore,
+  dryRunRestore,
+  verifyBackup,
+  deepVerify,
+  checkKeys,
+  decompressFile,
+  decryptFile,
+  rollbackDatabase,
+  applyProfileMinimal,
+  anonymizeBackup,
+  diffBackups,
+  cloneDatabase,
+  listBackups,
+  pruneBackups,
+  pruneByRetention,
+  isServiceRunning,
+  appendBackupJournal,
+  lastBackupInfo,
+  snapshotPath,
+} from './db/backup.js';
+
+const dbPath = process.env.KEYGATE_DB_PATH || path.resolve(process.cwd(), 'data', 'keygate.sqlite');
+
+function usage(): never {
+  console.error(`Usage:
+  node dist/backup-cli.js backup [--out DIR] [--profile minimal|full] [--compress] [--encrypt] [--progress] [--upload-cmd CMD]
+  node dist/backup-cli.js verify <file> [--deep] [--check-keys] [--decrypt] [--decompress]
+  node dist/backup-cli.js restore <file> [--dry-run] [--blue-green] [--decrypt] [--decompress]
+  node dist/backup-cli.js rollback
+  node dist/backup-cli.js list [dir]
+  node dist/backup-cli.js prune [dir] [--keep N] [--days D] [--retention daily=N weekly=M]
+  node dist/backup-cli.js diff <a> <b>
+  node dist/backup-cli.js export <src> <dest> [--anonymize]
+  node dist/backup-cli.js check-keys
+  node dist/backup-cli.js clone <src-db> <dest-db>
+
+Database: ${dbPath}`);
+  process.exit(2);
+}
+
+function optionValue(args: string[], name: string): string | undefined {
+  const index = args.indexOf(name);
+  if (index === -1) return undefined;
+  const value = args[index + 1];
+  if (!value || value.startsWith('--')) { console.error(`${name} needs a value`); process.exit(2); }
+  return value;
+}
+
+function hasFlag(args: string[], name: string): boolean { return args.includes(name); }
+
+function materialize(file: string, opts: { decrypt?: boolean; decompress?: boolean }): string {
+  let current = file;
+  if (opts.decrypt) {
+    const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
+    if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt'); process.exit(2); }
+    const out = `${file}.dec`;
+    decryptFile(current, out, pass);
+    current = out;
+  }
+  if (opts.decompress) {
+    const out = current.endsWith('.gz') ? current.slice(0, -3) : `${current}.dec`;
+    decompressFile(current, out);
+    current = out;
+  }
+  return current;
+}
+
+const [command, ...rest] = process.argv.slice(2);
+
+try {
+  if (command === 'backup') {
+    if (isServiceRunning(dbPath)) { console.error('Refusing to back up: service appears to be running.'); process.exit(2); }
+    const outDir = optionValue(rest, '--out');
+    const profile = optionValue(rest, '--profile') || 'full';
+    const compress = hasFlag(rest, '--compress');
+    const encrypt = hasFlag(rest, '--encrypt');
+    const progress = hasFlag(rest, '--progress');
+    const uploadCmd = optionValue(rest, '--upload-cmd');
+    const dir = outDir ?? path.join(path.dirname(dbPath), 'backups');
+    let file: string;
+    if (progress) {
+      const dest = path.join(dir, path.basename(snapshotPath(dbPath, 'backup')));
+      file = backupDatabaseWithProgress(dbPath, dest);
+    } else {
+      file = backupDatabase(dbPath, outDir);
+    }
+    if (profile === 'minimal') applyProfileMinimal(file);
+    let finalFile = file;
+    if (compress) { const { compressFile } = await import('./db/backup.js'); finalFile = compressFile(finalFile); }
+    if (encrypt) {
+      const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
+      if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --encrypt'); process.exit(2); }
+      const { encryptFile } = await import('./db/backup.js');
+      finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
+    }
+    if (uploadCmd) {
+      const tokens = uploadCmd.split(/\s+/).filter(Boolean);
+      const argv = uploadCmd.includes('{}')
+        ? tokens.map((t) => (t === '{}' ? finalFile : t))
+        : [...tokens, finalFile];
+      if (argv.length === 0) throw new Error('Empty --upload-cmd');
+      execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
+    }
+    appendBackupJournal(dbPath, { action: 'backup', file: finalFile, profile, compress, encrypt });
+    console.log(`Backup written and verified: ${finalFile}`);
+  } else if (command === 'verify') {
+    const rawFile = rest[0];
+    if (!rawFile) usage();
+    const decrypt = hasFlag(rest, '--decrypt');
+    const decompress = hasFlag(rest, '--decompress');
+    const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
+    const deep = hasFlag(rest, '--deep');
+    const checkKeysFlag = hasFlag(rest, '--check-keys');
+    if (deep) {
+      const r = deepVerify(file);
+      if (!r.ok) {
+        console.error(`Invalid backup: integrity=${r.integrity}, fkErrors=${r.foreignKeyErrors.length}, invariants=${r.invariantErrors.length}`);
+        if (r.foreignKeyErrors.length) console.error(r.foreignKeyErrors.join('\n'));
+        if (r.invariantErrors.length) console.error(r.invariantErrors.join('\n'));
+        process.exit(1);
+      }
+      console.log(`Backup OK (deep): ${file} (${r.tables.length} tables, integrity=ok, fk=ok, invariants=ok)`);
+    } else {
+      const result = verifyBackup(file);
+      if (!result.ok) {
+        console.error(`Invalid backup: integrity=${result.integrity}` + (result.missingTables.length ? `, missing=${result.missingTables.join(',')}` : ''));
+        process.exit(1);
+      }
+      console.log(`Backup OK: ${file} (${result.tables.length} tables, integrity=ok)`);
+    }
+    if (checkKeysFlag) {
+      const kc = checkKeys(file);
+      console.log(`Key check: ${kc.total} keys, ${kc.undecryptable} undecryptable`);
+      if (kc.undecryptable > 0) {
+        for (const r of kc.undecryptableRows) console.error(`  undecryptable: ${r.id} (${r.reason})`);
+        process.exit(1);
+      }
+    }
+  } else if (command === 'restore') {
+    const rawFile = rest[0];
+    if (!rawFile) usage();
+    const decrypt = hasFlag(rest, '--decrypt');
+    const decompress = hasFlag(rest, '--decompress');
+    const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
+    if (hasFlag(rest, '--dry-run')) {
+      const info = dryRunRestore(file, dbPath);
+      console.log(JSON.stringify(info, null, 2));
+      if (!info.verification.ok) process.exit(1);
+    } else {
+      if (isServiceRunning(dbPath)) { console.error('Refusing to restore: service appears to be running.'); process.exit(2); }
+      const blueGreen = hasFlag(rest, '--blue-green');
+      const result = blueGreen ? blueGreenRestore(file, dbPath) : restoreDatabase(file, dbPath);
+      appendBackupJournal(dbPath, { action: 'restore', file, safetySnapshot: result.safetySnapshot, blueGreen });
+      console.log(`Restored ${result.restoredFrom} -> ${dbPath}`);
+      if (result.safetySnapshot) console.log(`Previous database saved as ${result.safetySnapshot}`);
+      console.log('Start the gateway now; the next boot applies the schema and migrations.');
+    }
+  } else if (command === 'rollback') {
+    if (isServiceRunning(dbPath)) { console.error('Refusing to roll back: service appears to be running.'); process.exit(2); }
+    const result = rollbackDatabase(dbPath);
+    appendBackupJournal(dbPath, { action: 'rollback', from: result.restoredFrom, safetySnapshot: result.safetySnapshot });
+    console.log(`Rolled back to ${result.restoredFrom}`);
+    if (result.safetySnapshot) console.log(`Previous database saved as ${result.safetySnapshot}`);
+  } else if (command === 'list') {
+    const dir = rest[0] || path.join(path.dirname(dbPath), 'backups');
+    const files = listBackups(dir);
+    for (const f of files) console.log(f);
+    const info = lastBackupInfo(dir);
+    console.log(`Last backup: ${info.path ?? 'none'} (age ${info.ageMs === null ? 'n/a' : Math.round(info.ageMs / 1000) + 's'})`);
+  } else if (command === 'prune') {
+    const dir = rest[0] || path.join(path.dirname(dbPath), 'backups');
+    const keep = parseInt(optionValue(rest, '--keep') || '7', 10);
+    const days = parseInt(optionValue(rest, '--days') || '30', 10);
+    const retention = optionValue(rest, '--retention');
+    let removed: string[];
+    if (retention) {
+      const daily = parseInt((retention.match(/daily=(\d+)/) || [])[1] || '7', 10);
+      const weekly = parseInt((retention.match(/weekly=(\d+)/) || [])[1] || '4', 10);
+      removed = pruneByRetention(dir, 'keygate', daily, weekly);
+    } else {
+      removed = pruneBackups(dir, 'keygate', keep, days);
+    }
+    console.log(`Pruned ${removed.length} files`);
+    for (const r of removed) console.log(`  ${r}`);
+  } else if (command === 'diff') {
+    const a = rest[0]; const b = rest[1];
+    if (!a || !b) usage();
+    const d = diffBackups(a, b);
+    console.log(JSON.stringify(d, null, 2));
+  } else if (command === 'export') {
+    const src = rest[0]; const dest = rest[1];
+    if (!src || !dest) usage();
+    if (hasFlag(rest, '--anonymize')) {
+      anonymizeBackup(src, dest);
+      console.log(`Anonymized export written: ${dest}`);
+    } else {
+      fs.copyFileSync(src, dest);
+      console.log(`Export written: ${dest}`);
+    }
+  } else if (command === 'check-keys') {
+    const kc = checkKeys(dbPath);
+    console.log(`Key check: ${kc.total} keys, ${kc.undecryptable} undecryptable`);
+    if (kc.undecryptable > 0) {
+      for (const r of kc.undecryptableRows) console.error(`  undecryptable: ${r.id} (${r.reason})`);
+      process.exit(1);
+    }
+  } else if (command === 'clone') {
+    const src = rest[0]; const dest = rest[1];
+    if (!src || !dest) usage();
+    cloneDatabase(src, dest);
+    console.log(`Cloned ${src} -> ${dest}`);
+  } else {
+    usage();
+  }
+} catch (err) {
+  console.error(`Backup command failed: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
