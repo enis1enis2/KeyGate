@@ -21,20 +21,23 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "reencrypt": "tsx src/reencrypt.ts",
-    "reencrypt:prod": "node dist/reencrypt.js"
+    "reencrypt:prod": "node dist/reencrypt.js",
+    "backup": "tsx src/backup-cli.ts backup",
+    "backup:verify": "tsx src/backup-cli.ts verify",
+    "restore": "tsx src/backup-cli.ts restore"
   },
   "dependencies": {
     "@fastify/cors": "^11.3.0",
     "@fastify/multipart": "^10.1.2",
-    "@fastify/rate-limit": "^11.2.0",
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/sensible": "^6.0.6",
-    "@fastify/static": "^10.1.5",
+    "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.9.3",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^18.0.5",
     "fastify": "^5.12.7",
     "handlebars": "^4.7.10",
-    "jsonata": "^2.2.2",
+    "jsonata": "^2.3.0",
     "prom-client": "^15.1.3",
     "yaml": "^2.9.1"
   },

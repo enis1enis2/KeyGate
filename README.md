@@ -183,6 +183,138 @@ See [`docs/token-lifecycle.md`](docs/token-lifecycle.md) for the enablement chec
 recovery scenarios and rollback caveats (including that env tokens regain validity when the feature
 is disabled).
 
+## Backup and restore
+
+KeyGate stores everything in one SQLite file (`KEYGATE_DB_PATH`, `./data/keygate.sqlite` by
+default, `/app/data/keygate.sqlite` in Compose). Backups use SQLite's `VACUUM INTO`, so they are
+consistent while the gateway keeps running; do not copy the `.sqlite`, `-wal` and `-shm` files by
+hand.
+
+```bash
+# Write data/backups/keygate.backup-<timestamp>.sqlite and verify it.
+cd backend && npm run backup
+
+# Verify any snapshot: PRAGMA integrity_check plus the required tables.
+npm run backup:verify -- data/backups/keygate.backup-2026-12-03T10-00-00-000Z-ab12cd.sqlite
+
+# Restore (stop the gateway first). The current database is snapshotted first.
+npm run restore -- data/backups/keygate.backup-2026-12-03T10-00-00-000Z-ab12cd.sqlite
+```
+
+In Docker, the same commands use the built image and the mounted `./data` directory:
+
+```bash
+# Backup can run while the container is up.
+docker compose exec keygate node dist/backup-cli.js backup
+
+# Stop writes before restoring, and restart afterwards.
+docker compose stop keygate
+docker compose run --rm keygate node dist/backup-cli.js restore /app/data/backups/<file>.sqlite
+docker compose start keygate
+```
+
+A failed verification exits non-zero, and `restore` refuses a file that is not a readable SQLite
+database, fails `integrity_check`, or is missing a KeyGate table. Restore leaves the replaced
+database as `keygate.pre-restore-<timestamp>.sqlite` next to the live file and removes stale
+`-wal`/`-shm` files.
+
+### Automatic pre-migration snapshots
+
+When the gateway opens a database stamped with an older `PRAGMA user_version`, it writes
+`keygate.pre-migrate-<timestamp>.sqlite` next to the database **before** applying schema changes
+and migrations. If that snapshot cannot be written, startup stops instead of migrating without a
+backup. The three newest pre-migration snapshots are kept. Snapshot and restore commands also
+work when the service cannot start, because the CLI reads only `KEYGATE_DB_PATH`.
+
+To exercise a restore without touching production, take a backup, run `verify`, restore it onto a
+copy of the database in a temporary directory, and start a second instance pointed at that copy
+with `KEYGATE_DB_PATH`.
+
+### Backup CLI reference
+
+```bash
+cd backend
+# Full backup (default) or minimal (drops request_logs for a small config-only snapshot)
+npm run backup -- --profile minimal
+# Compressed, encrypted, uploaded via a hook command
+npm run backup -- --compress --encrypt --upload-cmd "aws s3 cp {} s3://my-bucket/"
+# Progress output for large databases
+npm run backup -- --progress
+
+# Deep verification: integrity + foreign keys + application invariants
+npm run backup:verify -- <file> --deep --check-keys
+
+# Dry-run a restore (no writes)
+npm run restore -- <file> --dry-run
+# Safer blue-green restore (temp file + atomic swap)
+npm run restore -- <file> --blue-green
+
+# Roll back to the newest pre-migration snapshot
+npm run restore -- rollback   # or: node dist/backup-cli.js rollback
+
+# List / prune / retention policy
+node dist/backup-cli.js list
+node dist/backup-cli.js prune --keep 7 --days 30
+node dist/backup-cli.js prune --retention daily=7 weekly=4
+
+# Diff two backups (row counts per table)
+node dist/backup-cli.js diff a.sqlite b.sqlite
+
+# Anonymized export (scrubs upstream keys, audit logs, request logs)
+node dist/backup-cli.js export <src> <dest> --anonymize
+
+# Clone a database (backup -> restore into a new file)
+node dist/backup-cli.js clone <src-db> <dest-db>
+
+# Master-key compatibility check
+node dist/backup-cli.js check-keys
+```
+
+### Master-key escrow
+
+Backups are useless without `KEYGATE_MASTER_KEY` (and `KEYGATE_MASTER_KEY_PREVIOUS` during a
+rotation). A restore onto a host with a different master key silently leaves undecryptable rows.
+Store the master key in a separate secret manager / offline escrow, and run
+`node dist/backup-cli.js check-keys` (or `verify --check-keys`) after any restore to confirm every
+upstream key decrypts.
+
+### Continuous replication (litestream)
+
+For RPO of seconds instead of hours, run litestream as a sidecar replicating the SQLite WAL to
+S3/R2. A commented service is provided in `docker-compose.yml`. Litestream requires no changes to
+KeyGate; set `KEYGATE_DB_PATH` to the shared volume and point litestream at the same file.
+
+### Backup freshness as a release gate
+
+Set `KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE=true` and `KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS=24` to
+refuse a migration when no backup newer than the threshold exists, forcing a checkpoint before
+risky upgrades.
+
+### Automated scheduling
+
+Set `KEYGATE_BACKUP_INTERVAL_HOURS=24` (and optionally `KEYGATE_BACKUP_RETENTION_COUNT`,
+`KEYGATE_BACKUP_RETENTION_DAYS`) to enable the in-process scheduler, which writes timestamped
+backups and prunes old ones. `lastBackupPath` and `lastBackupAgeSeconds` are exposed on
+`/healthz`. A systemd/cron timer calling `npm run backup` is equally supported.
+
+### Concurrency safety
+
+`backup` and `restore` refuse to run while the service appears to be running. Detection combines
+a lock file (`<dbPath>.lock`, written on boot and removed on graceful shutdown) with a
+best-effort `busy_timeout` probe that tries to acquire a write lock (`BEGIN IMMEDIATE`)
+within ~100ms.
+
+**Limitation:** this is not a reliable mutex. A stale lock file (crash, `kill -9`, container
+restart without graceful shutdown) can report a running service even when none is alive; the
+probe only detects an active writer, so an idle gateway is not detected, and any other tool
+holding a write lock is reported as "running". Treat `true` as "do not touch" and `false` as
+"probably safe"; never rely on it for data correctness.
+
+### Environment cloning
+
+A verified backup restored onto a new `KEYGATE_DB_PATH` (followed by `npm run reencrypt` if the
+master key differs) is an easy way to seed a staging instance from production.
+
 ## API reference
 
 ### OpenAI-compatible API (`/v1`)

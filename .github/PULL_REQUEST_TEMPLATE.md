@@ -18,7 +18,7 @@ or the new capability.
 
 - [ ] `npm run typecheck` — 0 errors
 - [ ] `npm run lint` — 0 warnings
-- [ ] `npm test` — 208/208 tests green
+- [ ] `npm test` — 225/225 tests green
 - [ ] If the change touches auth, path guards, or the data plane:
   - [ ] Targeted regression test passes (e.g. `security.test.ts`, `security-preauth.test.ts`)
 

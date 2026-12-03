@@ -167,7 +167,16 @@ const BODY_FRAMING_HEADERS = [
   'expect',
 ] as const;
 
-const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-goog-api-key'] as const;
+// Headers that carry no provider credential and are safe to send to a different origin. The
+// provider's auth header name is configurable (`auth.name`), so a denylist of well-known names is
+// not enough: everything except this small allowlist is dropped on a cross-origin hop.
+const CROSS_ORIGIN_SAFE_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'user-agent',
+  'range',
+]);
 
 // The method changed to GET and the body is gone, so its framing and description headers must
 // go too: a leftover content-length or content-type describes a body this request no longer
@@ -177,9 +186,12 @@ function stripBodyFramingHeaders(headers: Headers): void {
 }
 
 // Provider keys are scoped to the provider origin; a cross-origin redirect is not a reason to
-// hand them to an unrelated host (even one the policy permits).
-function stripCredentialHeaders(headers: Headers): void {
-  for (const header of CREDENTIAL_HEADERS) headers.delete(header);
+// hand them to an unrelated host (even one the policy permits). Custom headers are dropped too,
+// because the configured auth header can be any name.
+function stripHeadersForCrossOrigin(headers: Headers): void {
+  for (const name of [...headers.keys()]) {
+    if (!CROSS_ORIGIN_SAFE_HEADERS.has(name.toLowerCase())) headers.delete(name);
+  }
 }
 
 async function discardBody(response: Response): Promise<void> {
@@ -257,7 +269,14 @@ export async function fetchWithEgress(
     }
     method = next.method;
     if (target.origin !== url.origin) {
-      stripCredentialHeaders(headers);
+      // A preserved body may contain the provider key (`auth.type: body`). It cannot be
+      // sanitized here, so a cross-origin redirect that would forward it is refused instead.
+      if (body != null) {
+        throw new Error(
+          `egress policy refuses a cross-origin redirect from '${url.hostname}' that would forward the request body`
+        );
+      }
+      stripHeadersForCrossOrigin(headers);
     }
 
     url = target;
