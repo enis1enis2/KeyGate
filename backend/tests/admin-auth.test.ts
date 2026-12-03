@@ -31,6 +31,47 @@ afterAll(() => {
   CONFIG.tokenLifecycle.enabled = false;
 });
 
+describe('AdminTokenRepo.seedIfMissing', () => {
+  it('does not resurrect a rotated env credential and still seeds a new env value', () => {
+    const actor = `seed-test-${crypto.randomUUID().slice(0, 8)}`;
+    const first = generateGatewayToken('kg-admin');
+    const second = generateGatewayToken('kg-admin');
+    const third = generateGatewayToken('kg-admin');
+
+    const seed = (token: ReturnType<typeof generateGatewayToken>) =>
+      AdminTokenRepo.seedIfMissing({
+        actor,
+        token_hash: token.tokenHash,
+        token_prefix: token.tokenPrefix,
+        token_suffix: token.tokenSuffix,
+        expires_at: null,
+      });
+    const rows = () => AdminTokenRepo.getAll().filter((row) => row.actor === actor);
+
+    seed(first);
+    expect(rows()).toHaveLength(1);
+
+    // Rotate the seeded credential, then restart with the same env value: the old hash must not
+    // be inserted again, or the rotated-away token would authenticate.
+    expect(
+      AdminTokenRepo.rotate(rows()[0]!.id, {
+        token_hash: second.tokenHash,
+        token_prefix: second.tokenPrefix,
+        token_suffix: second.tokenSuffix,
+        expires_at: null,
+      })
+    ).toBe(true);
+    seed(first);
+    expect(rows()).toHaveLength(1);
+    expect(AdminTokenRepo.getByHash(first.tokenHash)).toBeNull();
+
+    // A different env value is a new credential and must still be seeded.
+    seed(third);
+    expect(rows()).toHaveLength(2);
+    expect(AdminTokenRepo.getByHash(third.tokenHash)).not.toBeNull();
+  });
+});
+
 describe('authenticateAdmin', () => {
   it('rejects a missing bearer token', () => {
     CONFIG.tokenLifecycle.enabled = false;

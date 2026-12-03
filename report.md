@@ -1304,7 +1304,7 @@ R-1 was found.
 
 | Area | At `0b9efbe` | At `9a0918c` (after this re-audit) |
 |---|---|---|
-| Backend tests | 82 | **203 passed** (23 files), coverage 68.29 / 58.64 / 76.00 / 69.87 |
+| Backend tests | 82 | **206 passed** (23 files), coverage 68.38 / 58.79 / 76.06 / 69.96 |
 | Frontend tests | 0 | **104 passed** (17 files), coverage 72.83 / 63.94 / 61.57 / 75.14 |
 | `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
 | Dependabot open (GitHub) | 29 open | **3 open → all patched in this change** (#31, #32, #33) |
@@ -1390,7 +1390,7 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 |---|---|---|
 | Backend types | `backend/npm run typecheck` | pass (`tsc --noEmit` + test project) |
 | Backend lint | `backend/npm run lint` | pass (`oxlint src tests`) |
-| Backend tests | `backend/npm run test:coverage` | **203 passed**, 23 files, 68.29 / 58.64 / 76.00 / 69.87 |
+| Backend tests | `backend/npm run test:coverage` | **206 passed**, 23 files, 68.38 / 58.79 / 76.06 / 69.96 |
 | Backend build | `backend/npm run build` | pass |
 | Backend audit | `backend/npm audit --audit-level=high` | **0 vulnerabilities** |
 | Frontend lint | `frontend/npm run lint` | pass |

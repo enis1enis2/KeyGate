@@ -395,8 +395,12 @@ export const GatewayKeyRepo = {
 
 // ----------------- ADMIN TOKEN REPOSITORY -----------------
 export const AdminTokenRepo = {
-  // Seeds an env identity once. DO NOTHING on conflict so a revoked token stays revoked across
-  // restarts; changing the env value creates a new hash and therefore a new row.
+  // Seeds an env identity without ever resurrecting a rotated or revoked credential.
+  //
+  // The seed marker records the env hash last seen for the actor. If the env value is unchanged,
+  // a restart does nothing: rotation replaced the row's hash, and inserting the env hash again
+  // would make the rotated-away token authenticate. A changed env value (new hash) is still
+  // seeded, preserving the documented "set a new KEYGATE_ADMIN_TOKEN and restart" recovery.
   seedIfMissing(entry: {
     actor: string;
     token_hash: string;
@@ -405,11 +409,28 @@ export const AdminTokenRepo = {
     expires_at: number | null;
   }): void {
     const db = getDb();
-    db.prepare(`
-      INSERT INTO admin_tokens (id, actor, token_hash, token_prefix, token_suffix, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(token_hash) DO NOTHING
-    `).run(crypto.randomUUID(), entry.actor, entry.token_hash, entry.token_prefix, entry.token_suffix, entry.expires_at);
+    const seed = db
+      .prepare(`SELECT token_hash FROM admin_identity_seeds WHERE actor = ?`)
+      .get(entry.actor) as { token_hash: string } | undefined;
+
+    if (seed?.token_hash === entry.token_hash) return;
+
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO admin_identity_seeds (actor, token_hash) VALUES (?, ?)
+        ON CONFLICT(actor) DO UPDATE SET token_hash = excluded.token_hash, updated_at = datetime('now')
+      `).run(entry.actor, entry.token_hash);
+
+      // First run after an upgrade: an existing row for this actor means it was rotated (or
+      // revoked) before the marker existed. Record the marker but do not add a second row.
+      if (!seed && db.prepare(`SELECT 1 FROM admin_tokens WHERE actor = ?`).get(entry.actor)) return;
+
+      db.prepare(`
+        INSERT INTO admin_tokens (id, actor, token_hash, token_prefix, token_suffix, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(token_hash) DO NOTHING
+      `).run(crypto.randomUUID(), entry.actor, entry.token_hash, entry.token_prefix, entry.token_suffix, entry.expires_at);
+    })();
   },
 
   create(entry: {

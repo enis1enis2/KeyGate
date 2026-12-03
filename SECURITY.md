@@ -167,7 +167,7 @@ delete it after setup.
 This project underwent a security audit following the Cloudflare
 `security-audit-skill` methodology (recon → coverage-led hunting → adversarial
 validation with bounded local fixtures). All findings were confirmed with
-regression tests and verified against `npm test` (203/203), typecheck, and lint.
+regression tests and verified against `npm test` (206/206), typecheck, and lint.
 
 ### Key findings and fixes (all with regression tests)
 
@@ -303,7 +303,7 @@ After any security-related change, the following must pass:
 
 - `npm run typecheck` — 0 errors
 - `npm run lint` — 0 warnings
-- `npm test` — 203/203 tests green
+- `npm test` — 206/206 tests green
 - `npm audit` — 0 vulnerabilities
 - A targeted smoke test of the affected surface (e.g., the management guard,
   passthrough confinement, or the pre-auth hook)

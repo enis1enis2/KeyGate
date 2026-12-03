@@ -103,6 +103,14 @@ CREATE TABLE IF NOT EXISTS admin_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_admin_tokens_actor ON admin_tokens(actor);
 
+-- Remembers the last env token hash seeded per actor. The marker survives rotation and revocation,
+-- so a restart with an unchanged KEYGATE_ADMIN_TOKEN cannot resurrect a rotated-away credential.
+CREATE TABLE IF NOT EXISTS admin_identity_seeds (
+  actor TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS request_logs (
   id TEXT PRIMARY KEY,
   trace_id TEXT NOT NULL,

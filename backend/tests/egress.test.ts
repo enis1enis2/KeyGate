@@ -202,6 +202,56 @@ describe('egress policy on redirects', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://cdn.example.com/file');
   });
 
+  it('preserves a PUT method and body on a 302 redirect', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://api.example.com/v2/items' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchWithEgress(
+      'https://api.example.com/v1/items',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ id: 1 }),
+        headers: { 'content-type': 'application/json' },
+      },
+      ALLOWLIST('api.example.com')
+    );
+
+    const followUp = fetchMock.mock.calls[1]?.[1];
+    expect(followUp?.method).toBe('PUT');
+    expect(followUp?.body).toBe(JSON.stringify({ id: 1 }));
+    expect(new Headers(followUp?.headers).get('content-type')).toBe('application/json');
+  });
+
+  it('turns a PUT into a bodyless GET on a 303 redirect', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 303, headers: { location: 'https://api.example.com/items/1' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchWithEgress(
+      'https://api.example.com/v1/items',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ id: 1 }),
+        headers: { 'content-type': 'application/json', 'content-length': '8' },
+      },
+      ALLOWLIST('api.example.com')
+    );
+
+    const followUp = fetchMock.mock.calls[1]?.[1];
+    expect(followUp?.method).toBe('GET');
+    expect(followUp?.body).toBeUndefined();
+    expect(new Headers(followUp?.headers).get('content-type')).toBeNull();
+  });
+
   it('drops the body and its headers when a POST is redirected with 302', async () => {
     const fetchMock = vi
       .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))

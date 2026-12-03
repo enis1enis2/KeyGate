@@ -145,11 +145,16 @@ function isReadMethod(method: string): boolean {
   return method === 'GET' || method === 'HEAD';
 }
 
-// Browsers (and the Fetch spec) turn 301/302 POSTs and every 303 into a bodyless GET; 307/308
-// preserve the method and body, which is what makes them replayable only for buffered bodies.
+// Fetch redirect semantics: 303 turns any non-GET/HEAD method into a bodyless GET, and 301/302 do
+// that only for POST. Other methods (PUT, PATCH, DELETE) keep their method on 301/302; 307/308
+// preserve both method and body. Rewriting a configured PUT to GET would change the operation.
 function redirectMethod(status: number, method: string): { method: string; dropBody: boolean } {
-  const becomesBodylessGet = status === 303 || ((status === 301 || status === 302) && !isReadMethod(method));
-  return becomesBodylessGet ? { method: 'GET', dropBody: true } : { method, dropBody: false };
+  if (isReadMethod(method)) return { method, dropBody: false };
+  if (status === 303) return { method: 'GET', dropBody: true };
+  if ((status === 301 || status === 302) && method === 'POST') {
+    return { method: 'GET', dropBody: true };
+  }
+  return { method, dropBody: false };
 }
 
 const BODY_FRAMING_HEADERS = [
