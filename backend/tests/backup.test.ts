@@ -365,10 +365,21 @@ describe('Backup/ops follow-ups', () => {
     const dbPath = path.join(dir, 'keygate.sqlite');
     createDatabase(dbPath);
     const outDir = path.join(dir, 'backups');
-    backupDatabase(dbPath, outDir);
+    const first = backupDatabase(dbPath, outDir);
+    const db = new Database(dbPath);
+    for (let i = 0; i < 200; i += 1) {
+      db.prepare('INSERT INTO providers (id, name, description, spec_yaml) VALUES (?, ?, ?, ?)').run(
+        `p${i + 2}`,
+        `Provider ${i + 2}`,
+        null,
+        'name: x'
+      );
+    }
+    db.close();
+    const second = backupDatabase(dbPath, outDir);
     const size = lastBackupSize(outDir);
-    expect(typeof size).toBe('number');
-    expect(size).toBeGreaterThan(0);
+    expect(size).toBe(fs.statSync(second).size);
+    expect(size).not.toBe(fs.statSync(first).size);
   });
 
   it('GFS retention keeps monthly/yearly slots', () => {
@@ -387,7 +398,17 @@ describe('Backup/ops follow-ups', () => {
     const removed = pruneByRetention(backups, 'keygate', 1, 1, 2, 1);
     const remaining = fs.readdirSync(backups);
     expect(removed.length + remaining.length).toBe(offsets.length);
-    expect(remaining.length).toBeGreaterThan(1);
+    // The newest daily + one weekly + two monthly + one yearly slots survive.
+    expect(remaining.sort()).toEqual(
+      [
+        'keygate.backup-off0.sqlite',
+        'keygate.backup-off30.sqlite',
+        'keygate.backup-off60.sqlite',
+        'keygate.backup-off120.sqlite',
+        'keygate.backup-off200.sqlite',
+      ].sort()
+    );
+    expect(removed).toEqual(['keygate.backup-off400.sqlite']);
   });
 
   it('notifyBackupFailure is best-effort', async () => {
