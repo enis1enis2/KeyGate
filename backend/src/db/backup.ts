@@ -414,7 +414,14 @@ export function pruneBackups(dir: string, baseName: string, keepCount: number, k
   return removed;
 }
 
-export function pruneByRetention(dir: string, baseName: string, keepDaily: number, keepWeekly: number): string[] {
+export function pruneByRetention(
+  dir: string,
+  baseName: string,
+  keepDaily: number,
+  keepWeekly: number,
+  keepMonthly: number = 0,
+  keepYearly: number = 0
+): string[] {
   if (!fs.existsSync(dir)) return [];
   const files = fs.readdirSync(dir)
     .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
@@ -423,13 +430,19 @@ export function pruneByRetention(dir: string, baseName: string, keepDaily: numbe
   const removed: string[] = [];
   const dailySlots = new Set<string>();
   const weeklySlots = new Set<string>();
+  const monthlySlots = new Set<string>();
+  const yearlySlots = new Set<string>();
   for (const f of files) {
     const d = new Date(f.mtime);
     const dayKey = d.toISOString().slice(0, 10);
     const weekKey = `${d.getUTCFullYear()}-W${Math.ceil((d.getUTCDay() + 1 + (d.getUTCDate() - d.getUTCDay() - 1 + 7) / 7) % 53)}`;
+    const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const yearKey = `${d.getUTCFullYear()}`;
     let keep = false;
     if (dailySlots.size < keepDaily && !dailySlots.has(dayKey)) { dailySlots.add(dayKey); keep = true; }
     else if (weeklySlots.size < keepWeekly && !weeklySlots.has(weekKey)) { weeklySlots.add(weekKey); keep = true; }
+    else if (monthlySlots.size < keepMonthly && !monthlySlots.has(monthKey)) { monthlySlots.add(monthKey); keep = true; }
+    else if (yearlySlots.size < keepYearly && !yearlySlots.has(yearKey)) { yearlySlots.add(yearKey); keep = true; }
     if (!keep) {
       fs.rmSync(path.join(dir, f.name), { force: true });
       removed.push(f.name);
@@ -566,7 +579,10 @@ export function startBackupScheduler(
   dbPath: string,
   intervalHours: number,
   keepCount: number,
-  keepDays: number
+  keepDays: number,
+  keepMonthly: number = 0,
+  keepYearly: number = 0,
+  alertWebhook: string = ''
 ): void {
   if (schedulerHandle) return;
   if (!intervalHours || intervalHours <= 0) return;
@@ -576,11 +592,14 @@ export function startBackupScheduler(
       const dir = path.join(path.dirname(dbPath), 'backups');
       const file = backupDatabase(dbPath, dir);
       pruneBackups(dir, 'keygate', keepCount, keepDays);
+      pruneByRetention(dir, 'keygate', 0, 0, keepMonthly, keepYearly);
       appendBackupJournal(dbPath, { action: 'scheduled-backup', file });
       lastScheduledBackup = { at: new Date().toISOString(), path: file, error: null };
     } catch (err) {
-      lastScheduledBackup = { at: new Date().toISOString(), path: null, error: err instanceof Error ? err.message : String(err) };
-      appendBackupJournal(dbPath, { action: 'scheduled-backup-failed', error: lastScheduledBackup.error });
+      const msg = err instanceof Error ? err.message : String(err);
+      lastScheduledBackup = { at: new Date().toISOString(), path: null, error: msg };
+      appendBackupJournal(dbPath, { action: 'scheduled-backup-failed', error: msg });
+      if (alertWebhook) void notifyBackupFailure(alertWebhook, { error: msg });
     }
   };
   // initial delay: run after one interval
@@ -595,3 +614,132 @@ export function getLastScheduledBackup(): { at: string; path: string | null; err
   return lastScheduledBackup;
 }
 
+
+// ---------------------------------------------------------------------------
+// Further backup/ops features
+// ---------------------------------------------------------------------------
+
+export function compressFileBrotli(src: string, dest?: string): string {
+  const out = dest ?? `${src}.br`;
+  const data = fs.readFileSync(src);
+  fs.writeFileSync(out, zlib.brotliCompressSync(data));
+  return out;
+}
+
+export function decompressFileBrotli(src: string, dest?: string): string {
+  const out = dest ?? src.replace(/\.br$/, '');
+  const data = fs.readFileSync(src);
+  fs.writeFileSync(out, zlib.brotliDecompressSync(data));
+  return out;
+}
+
+export async function onlineBackupDatabase(dbPath: string, dest: string): Promise<string> {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const db = new Database(dbPath, { fileMustExist: true });
+  db.pragma('busy_timeout = 5000');
+  try {
+    await db.backup(dest);
+  } finally {
+    db.close();
+  }
+  assertValidBackup(dest);
+  return dest;
+}
+
+export function signBackup(file: string, key: string): string {
+  const data = fs.readFileSync(file);
+  const hmac = crypto.createHmac('sha256', key).update(data).digest('hex');
+  fs.writeFileSync(`${file}.sig`, hmac);
+  return `${file}.sig`;
+}
+
+export function verifyBackupSignature(file: string, key: string): boolean {
+  const sigPath = `${file}.sig`;
+  if (!fs.existsSync(sigPath)) return false;
+  const expected = fs.readFileSync(sigPath, 'utf8').trim();
+  const data = fs.readFileSync(file);
+  const actual = crypto.createHmac('sha256', key).update(data).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'));
+}
+
+export function snapshotBeforeDestructive(dbPath: string): string {
+  const db = new Database(dbPath, { fileMustExist: true });
+  db.pragma('busy_timeout = 5000');
+  try {
+    return snapshotBeforeMigration(db, dbPath);
+  } finally {
+    db.close();
+  }
+}
+
+export interface RestoreDiff {
+  table: string;
+  sourceCount: number;
+  targetCount: number;
+  delta: number;
+}
+
+export function restoreDiff(source: string, targetPath: string): RestoreDiff[] {
+  const countTables = (file: string): Record<string, number> => {
+    if (!fs.existsSync(file)) return {};
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    db.pragma('busy_timeout = 5000');
+    const res: Record<string, number> = {};
+    try {
+      const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`).all() as Array<{ name: string }>).map((r) => r.name);
+      for (const t of tables) {
+        try {
+          const row = db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`).get() as { c: number };
+          res[t] = row.c;
+        } catch {
+          res[t] = -1;
+        }
+      }
+    } finally {
+      db.close();
+    }
+    return res;
+  };
+  const cs = countTables(source);
+  const ct = countTables(targetPath);
+  const all = new Set([...Object.keys(cs), ...Object.keys(ct)]);
+  return [...all].map((t) => ({
+    table: t,
+    sourceCount: cs[t] ?? 0,
+    targetCount: ct[t] ?? 0,
+    delta: (cs[t] ?? 0) - (ct[t] ?? 0),
+  }));
+}
+
+export function checkpointDatabase(dbPath: string): { busy: number; log: number; checkpointed: number } {
+  const db = new Database(dbPath, { fileMustExist: true });
+  db.pragma('busy_timeout = 5000');
+  try {
+    const r = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number; log: number; checkpointed: number }>;
+    return r[0] ?? { busy: 0, log: 0, checkpointed: 0 };
+  } finally {
+    db.close();
+  }
+}
+
+export function lastBackupSize(dir: string, baseName: string = 'keygate'): number | null {
+  const info = lastBackupInfo(dir, baseName);
+  if (!info.path) return null;
+  try {
+    return fs.statSync(info.path).size;
+  } catch {
+    return null;
+  }
+}
+
+export async function notifyBackupFailure(webhookUrl: string, entry: Record<string, unknown>): Promise<void> {
+  try {
+    await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ event: 'backup-failure', timestamp: new Date().toISOString(), ...entry }),
+    });
+  } catch {
+    // best-effort notification
+  }
+}

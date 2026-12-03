@@ -2,7 +2,7 @@ import path from 'path';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONFIG } from '../config.js';
 import { getDb, ApiKeyRepo } from '../db/index.js';
-import { lastBackupInfo } from '../db/backup.js';
+import { lastBackupInfo, lastBackupSize } from '../db/backup.js';
 
 export const healthRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/healthz', async (request, reply) => {
@@ -30,6 +30,7 @@ export const healthRoutes: FastifyPluginAsync = async (fastify) => {
       activeKeys,
       lastBackupPath: backup.path,
       lastBackupAgeSeconds: backup.ageMs === null ? null : Math.floor(backup.ageMs / 1000),
+      lastBackupSizeBytes: lastBackupSize(path.dirname(CONFIG.dbPath)),
       timestamp: new Date().toISOString(),
     });
   });

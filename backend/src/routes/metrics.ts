@@ -3,7 +3,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import client from 'prom-client';
 import { RequestLogRepo, ApiKeyRepo, ProviderRepo } from '../db/index.js';
 import { CONFIG } from '../config.js';
-import { lastBackupInfo } from '../db/backup.js';
+import { lastBackupInfo, lastBackupSize } from '../db/backup.js';
 import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
 import {
   registry,
@@ -29,6 +29,11 @@ const circuitStateGauge = new client.Gauge({
 const backupAgeGauge = new client.Gauge({
   name: 'keygate_last_backup_age_seconds',
   help: 'Age of the most recent backup in seconds (-1 if none)',
+  registers: [registry],
+});
+const backupSizeGauge = new client.Gauge({
+  name: 'keygate_last_backup_size_bytes',
+  help: 'Size of the most recent backup in bytes (-1 if none)',
   registers: [registry],
 });
 
@@ -65,6 +70,8 @@ export const metricsRoutes: FastifyPluginAsync = async (fastify) => {
     // Backup freshness gauge.
     const backupAge = lastBackupInfo(path.dirname(CONFIG.dbPath)).ageMs;
     backupAgeGauge.set(backupAge === null ? -1 : Math.floor(backupAge / 1000));
+    const bSize = lastBackupSize(path.dirname(CONFIG.dbPath));
+    backupSizeGauge.set(bSize === null ? -1 : bSize);
 
     const metricsStr = await registry.metrics();
     return reply.header('Content-Type', registry.contentType).send(metricsStr);

@@ -11,9 +11,14 @@ import {
   verifyBackup,
   deepVerify,
   checkKeys,
+  checkpointDatabase,
   decompressFile,
+  decompressFileBrotli,
   decryptFile,
+  restoreDiff,
   rollbackDatabase,
+  signBackup,
+  verifyBackupSignature,
   applyProfileMinimal,
   anonymizeBackup,
   diffBackups,
@@ -66,8 +71,10 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
     current = out;
   }
   if (opts.decompress) {
-    const out = current.endsWith('.gz') ? current.slice(0, -3) : `${current}.dec`;
-    decompressFile(current, out);
+    let out: string;
+    if (current.endsWith('.gz')) { out = current.slice(0, -3); decompressFile(current, out); }
+    else if (current.endsWith('.br')) { out = current.slice(0, -3); decompressFileBrotli(current, out); }
+    else { out = `${current}.dec`; decompressFile(current, out); }
     current = out;
   }
   return current;
@@ -95,6 +102,7 @@ try {
     if (profile === 'minimal') applyProfileMinimal(file);
     let finalFile = file;
     if (compress) { const { compressFile } = await import('./db/backup.js'); finalFile = compressFile(finalFile); }
+    if (hasFlag(rest, '--brotli')) { const { compressFileBrotli } = await import('./db/backup.js'); finalFile = compressFileBrotli(finalFile); }
     if (encrypt) {
       const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
       if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --encrypt'); process.exit(2); }
@@ -217,6 +225,29 @@ try {
     if (!src || !dest) usage();
     cloneDatabase(src, dest);
     console.log(`Cloned ${src} -> ${dest}`);
+  } else if (command === 'checkpoint') {
+    const r = checkpointDatabase(dbPath);
+    console.log(JSON.stringify(r));
+  } else if (command === 'restore-diff') {
+    const src = rest[0];
+    if (!src) usage();
+    const d = restoreDiff(src, dbPath);
+    console.log(JSON.stringify(d, null, 2));
+  } else if (command === 'sign') {
+    const file = rest[0];
+    if (!file) usage();
+    const key = process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY;
+    if (!key) { console.error('KEYGATE_BACKUP_SIGNING_KEY (or KEYGATE_MASTER_KEY) required'); process.exit(2); }
+    signBackup(file, key);
+    console.log(`Signed ${file}`);
+  } else if (command === 'verify-sig') {
+    const file = rest[0];
+    if (!file) usage();
+    const key = process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY;
+    if (!key) { console.error('KEYGATE_BACKUP_SIGNING_KEY (or KEYGATE_MASTER_KEY) required'); process.exit(2); }
+    const ok = verifyBackupSignature(file, key);
+    console.log(`Signature ${ok ? 'OK' : 'INVALID'}`);
+    if (!ok) process.exit(1);
   } else {
     usage();
   }
