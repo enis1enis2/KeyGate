@@ -1,5 +1,9 @@
 import type { Database } from 'better-sqlite3';
 
+// Version stamped into `PRAGMA user_version`. Bump it whenever schema.ts or the statements below
+// change, so the next start snapshots an existing database before touching it.
+export const CURRENT_SCHEMA_VERSION = 1;
+
 interface ColumnInfo {
   name: string;
 }
@@ -49,4 +53,7 @@ export function runMigrations(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_admin_audit_created_at ON admin_audit(created_at);
     CREATE INDEX IF NOT EXISTS idx_admin_audit_actor_created ON admin_audit(actor, created_at);
   `);
+
+  // Lets the next start tell whether an upgrade is pending, so it can snapshot before migrating.
+  db.pragma(`user_version = ${CURRENT_SCHEMA_VERSION}`);
 }

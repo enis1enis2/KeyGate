@@ -183,6 +183,53 @@ See [`docs/token-lifecycle.md`](docs/token-lifecycle.md) for the enablement chec
 recovery scenarios and rollback caveats (including that env tokens regain validity when the feature
 is disabled).
 
+## Backup and restore
+
+KeyGate stores everything in one SQLite file (`KEYGATE_DB_PATH`, `./data/keygate.sqlite` by
+default, `/app/data/keygate.sqlite` in Compose). Backups use SQLite's `VACUUM INTO`, so they are
+consistent while the gateway keeps running; do not copy the `.sqlite`, `-wal` and `-shm` files by
+hand.
+
+```bash
+# Write data/backups/keygate.backup-<timestamp>.sqlite and verify it.
+cd backend && npm run backup
+
+# Verify any snapshot: PRAGMA integrity_check plus the required tables.
+npm run backup:verify -- data/backups/keygate.backup-2026-12-03T10-00-00-000Z-ab12cd.sqlite
+
+# Restore (stop the gateway first). The current database is snapshotted first.
+npm run restore -- data/backups/keygate.backup-2026-12-03T10-00-00-000Z-ab12cd.sqlite
+```
+
+In Docker, the same commands use the built image and the mounted `./data` directory:
+
+```bash
+# Backup can run while the container is up.
+docker compose exec keygate node dist/backup-cli.js backup
+
+# Stop writes before restoring, and restart afterwards.
+docker compose stop keygate
+docker compose run --rm keygate node dist/backup-cli.js restore /app/data/backups/<file>.sqlite
+docker compose start keygate
+```
+
+A failed verification exits non-zero, and `restore` refuses a file that is not a readable SQLite
+database, fails `integrity_check`, or is missing a KeyGate table. Restore leaves the replaced
+database as `keygate.pre-restore-<timestamp>.sqlite` next to the live file and removes stale
+`-wal`/`-shm` files.
+
+### Automatic pre-migration snapshots
+
+When the gateway opens a database stamped with an older `PRAGMA user_version`, it writes
+`keygate.pre-migrate-<timestamp>.sqlite` next to the database **before** applying schema changes
+and migrations. If that snapshot cannot be written, startup stops instead of migrating without a
+backup. The three newest pre-migration snapshots are kept. Snapshot and restore commands also
+work when the service cannot start, because the CLI reads only `KEYGATE_DB_PATH`.
+
+To exercise a restore without touching production, take a backup, run `verify`, restore it onto a
+copy of the database in a temporary directory, and start a second instance pointed at that copy
+with `KEYGATE_DB_PATH`.
+
 ## API reference
 
 ### OpenAI-compatible API (`/v1`)
