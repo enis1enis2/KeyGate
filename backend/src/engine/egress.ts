@@ -141,13 +141,53 @@ function isRedirectStatus(status: number): boolean {
   return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
 }
 
+function isReadMethod(method: string): boolean {
+  return method === 'GET' || method === 'HEAD';
+}
+
 // Browsers (and the Fetch spec) turn 301/302 POSTs and every 303 into a bodyless GET; 307/308
 // preserve the method and body, which is what makes them replayable only for buffered bodies.
 function redirectMethod(status: number, method: string): { method: string; dropBody: boolean } {
-  if (status === 303 || ((status === 301 || status === 302) && method !== 'GET' && method !== 'HEAD')) {
-    return { method: 'GET', dropBody: true };
+  const becomesBodylessGet = status === 303 || ((status === 301 || status === 302) && !isReadMethod(method));
+  return becomesBodylessGet ? { method: 'GET', dropBody: true } : { method, dropBody: false };
+}
+
+const BODY_FRAMING_HEADERS = [
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'transfer-encoding',
+  'expect',
+] as const;
+
+const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-goog-api-key'] as const;
+
+// The method changed to GET and the body is gone, so its framing and description headers must
+// go too: a leftover content-length or content-type describes a body this request no longer
+// has, and some servers reject the mismatch.
+function stripBodyFramingHeaders(headers: Headers): void {
+  for (const header of BODY_FRAMING_HEADERS) headers.delete(header);
+}
+
+// Provider keys are scoped to the provider origin; a cross-origin redirect is not a reason to
+// hand them to an unrelated host (even one the policy permits).
+function stripCredentialHeaders(headers: Headers): void {
+  for (const header of CREDENTIAL_HEADERS) headers.delete(header);
+}
+
+async function discardBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
+async function resolveRedirectTarget(location: string, current: URL, response: Response): Promise<URL> {
+  try {
+    return new URL(location, current);
+  } catch {
+    await discardBody(response);
+    throw new Error(`egress policy refuses an invalid redirect target from '${current.hostname}'`);
   }
-  return { method, dropBody: false };
 }
 
 /**
@@ -173,6 +213,8 @@ export async function fetchWithEgress(
   let body = init.body;
   const headers = new Headers(init.headers);
 
+  // One request per hop is deliberate: the next target cannot be validated until the previous
+  // response's Location is known, so the calls must stay sequential.
   for (let redirects = 0; ; redirects += 1) {
     const response = await fetch(url, {
       ...init,
@@ -190,51 +232,27 @@ export async function fetchWithEgress(
     if (!location) return response;
 
     if (redirects >= MAX_REDIRECTS) {
-      await response.body?.cancel().catch(() => undefined);
+      await discardBody(response);
       throw new Error(`egress policy refuses more than ${MAX_REDIRECTS} redirects from '${url.hostname}'`);
     }
 
-    let target: URL;
-    try {
-      target = new URL(location, url);
-    } catch {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(`egress policy refuses an invalid redirect target from '${url.hostname}'`);
-    }
+    const target = await resolveRedirectTarget(location, url, response);
 
     // Release the redirect's body before validating the target. If the Location is refused,
     // the throw below must not leave an unread body or its socket behind.
-    await response.body?.cancel().catch(() => undefined);
+    await discardBody(response);
 
     // Validate before any request is made to the redirect target.
     enforceEgress(target, policy);
 
     const next = redirectMethod(response.status, method);
     if (next.dropBody) {
-      // The method changed to GET and the body is gone, so its framing and description
-      // headers must go too: a leftover content-length or content-type describes a body
-      // this request no longer has and some servers reject the mismatch.
       body = undefined;
-      for (const header of [
-        'content-length',
-        'content-type',
-        'content-encoding',
-        'content-language',
-        'content-location',
-        'transfer-encoding',
-        'expect',
-      ]) {
-        headers.delete(header);
-      }
+      stripBodyFramingHeaders(headers);
     }
     method = next.method;
-
-    // Provider keys are scoped to the provider origin; a cross-origin redirect is not a
-    // reason to hand them to an unrelated host (even one the policy permits).
     if (target.origin !== url.origin) {
-      for (const header of ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-goog-api-key']) {
-        headers.delete(header);
-      }
+      stripCredentialHeaders(headers);
     }
 
     url = target;

@@ -252,39 +252,30 @@ function seedAdminTokens(): void {
 // DECISION: The management API is a separate trust boundary from the /v1 data plane.
 // Gateway keys are handed to downstream clients, so they must never be able to manage
 // providers, upstream keys or issue further gateway keys.
-export function authenticateAdmin(request: FastifyRequest): AuthResult {
-  const rawToken = readBearerToken(request);
-  if (!rawToken) {
-    return {
-      authenticated: false,
-      denial: 'missing_token',
-      error: 'Missing Authorization header. Expected: Bearer <KEYGATE_ADMIN_TOKEN>',
-    };
-  }
-
-  // Opt-in lifecycle: the DB is the source of truth, so a revoked or expired admin token can no
-  // longer authenticate even though it is still present in the process environment.
-  if (CONFIG.tokenLifecycle.enabled) {
-    try {
-      seedAdminTokens();
-      const record = AdminTokenRepo.getByHash(hashToken(rawToken));
-      if (!record) {
-        return denialResult('invalid_token', 'Invalid or revoked admin token.');
-      }
-      if (record.expires_at && Date.now() > record.expires_at) {
-        return denialResult('expired_token', 'Admin token has expired.');
-      }
-      request.adminActor = record.actor;
-      return { authenticated: true, actor: record.actor };
-    } catch {
-      return denialResult('invalid_token', 'Admin token store unavailable.');
+// Opt-in lifecycle: the DB is the source of truth, so a revoked or expired admin token can no
+// longer authenticate even though it is still present in the process environment.
+function authenticateAdminFromStore(rawToken: string, request: FastifyRequest): AuthResult {
+  try {
+    seedAdminTokens();
+    const record = AdminTokenRepo.getByHash(hashToken(rawToken));
+    if (!record) {
+      return denialResult('invalid_token', 'Invalid or revoked admin token.');
     }
+    if (record.expires_at && Date.now() > record.expires_at) {
+      return denialResult('expired_token', 'Admin token has expired.');
+    }
+    request.adminActor = record.actor;
+    return { authenticated: true, actor: record.actor };
+  } catch {
+    return denialResult('invalid_token', 'Admin token store unavailable.');
   }
+}
 
-  // DECISION: Compare against every configured identity and pick the match afterwards, so the
-  // response time does not reveal how many tokens were tried or which one matched. The winning
-  // name becomes the actor on the request and in the audit trail; a shared legacy token is
-  // recorded as `owner` (see DEFAULT_ADMIN_ACTOR).
+// DECISION: Compare against every configured identity and pick the match afterwards, so the
+// response time does not reveal how many tokens were tried or which one matched. The winning
+// name becomes the actor on the request and in the audit trail; a shared legacy token is
+// recorded as `owner` (see DEFAULT_ADMIN_ACTOR).
+function authenticateAdminFromEnv(rawToken: string, request: FastifyRequest): AuthResult {
   let actor: string | null = null;
   for (const identity of CONFIG.adminIdentities) {
     if (constantTimeEquals(rawToken, identity.token) && actor === null) {
@@ -298,6 +289,21 @@ export function authenticateAdmin(request: FastifyRequest): AuthResult {
 
   request.adminActor = actor;
   return { authenticated: true, actor };
+}
+
+export function authenticateAdmin(request: FastifyRequest): AuthResult {
+  const rawToken = readBearerToken(request);
+  if (!rawToken) {
+    return {
+      authenticated: false,
+      denial: 'missing_token',
+      error: 'Missing Authorization header. Expected: Bearer <KEYGATE_ADMIN_TOKEN>',
+    };
+  }
+
+  return CONFIG.tokenLifecycle.enabled
+    ? authenticateAdminFromStore(rawToken, request)
+    : authenticateAdminFromEnv(rawToken, request);
 }
 
 // DECISION: Route matching and guard checks must agree on the request-target. The router
