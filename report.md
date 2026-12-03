@@ -1305,7 +1305,7 @@ R-1 was found.
 | Area | At `0b9efbe` | At `9a0918c` (after this re-audit) |
 |---|---|---|
 | Backend tests | 82 | **208 passed** (23 files), coverage 68.72 / 58.82 / 76.53 / 70.33 |
-| Frontend tests | 0 | **113 passed** (19 files), coverage 70.29 / 62.51 / 58.81 / 72.90 |
+| Frontend tests | 0 | **123 passed** (19 files), coverage 72.06 / 63.98 / 60.35 / 74.82 |
 | `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
 | Dependabot open (GitHub) | 29 open | **3 open → all patched in this change** (#31, #32, #33) |
 | Code scanning open | 404 (never ran) | **0 open** (CodeQL on every push + weekly) |
@@ -1395,7 +1395,7 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 | Backend audit | `backend/npm audit --audit-level=high` | **0 vulnerabilities** |
 | Frontend lint | `frontend/npm run lint` | pass |
 | Frontend build | `frontend/npm run build` | pass, `index-BkNs31UU.js` 418.55 kB (112.84 kB gzip), CSS 52.21 kB (9.19 kB gzip) |
-| Frontend tests | `frontend/npm run test:coverage` | **113 passed**, 19 files, 70.29 / 62.51 / 58.81 / 72.90 |
+| Frontend tests | `frontend/npm run test:coverage` | **123 passed**, 19 files, 72.06 / 63.98 / 60.35 / 74.82 |
 | Home Assistant | `python -m compileall homeassistant/custom_components/keygate` | pass |
 | XERJ residue | `Get-Command xerj`, disk, `PATH`, registry, repo grep | none |
 
