@@ -237,7 +237,7 @@ cd backend
 # Full backup (default) or minimal (drops request_logs for a small config-only snapshot)
 npm run backup -- --profile minimal
 # Compressed, encrypted, uploaded via a hook command
-npm run backup -- --compress --encrypt --upload-cmd "aws s3 cp"
+npm run backup -- --compress --encrypt --upload-cmd "aws s3 cp {} s3://my-bucket/"
 # Progress output for large databases
 npm run backup -- --progress
 
