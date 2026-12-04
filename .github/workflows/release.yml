@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.workflow_run.head_sha }}
+  # One release at a time: two overlapping CI runs must not choose the same next tag.
+  group: release
   cancel-in-progress: false
 
 jobs:
