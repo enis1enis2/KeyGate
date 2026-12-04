@@ -22,6 +22,7 @@ import {
   diffBackups,
   dryRunRestore,
   encryptFile,
+  isoWeekKey,
   lastBackupInfo,
   lastBackupSize,
   listPreMigrationSnapshots,
@@ -425,6 +426,16 @@ describe('Backup/ops follow-ups', () => {
 });
 
 describe('backup audit regressions (D-2 to D-9)', () => {
+  it('D-2: ISO week keys group every day of the same week', () => {
+    // 2026-12-04 is a Friday; Sat/Sun belong to the same ISO week, Monday starts the next.
+    const friday = isoWeekKey(new Date('2026-12-04T12:00:00Z'));
+    expect(isoWeekKey(new Date('2026-12-05T12:00:00Z'))).toBe(friday);
+    expect(isoWeekKey(new Date('2026-12-06T12:00:00Z'))).toBe(friday);
+    expect(isoWeekKey(new Date('2026-12-07T12:00:00Z'))).not.toBe(friday);
+    // ISO week-year belongs to the week's Thursday: 2025-12-29 is 2026-W01.
+    expect(isoWeekKey(new Date('2025-12-29T12:00:00Z'))).toBe('2026-W01');
+  });
+
   it('D-2: an all-zero GFS configuration prunes nothing', () => {
     const dir = tempDir();
     for (let i = 0; i < 3; i += 1) {

@@ -480,6 +480,20 @@ export function pruneBackups(dir: string, baseName: string, keepCount: number, k
   return removed;
 }
 
+/**
+ * ISO-8601 week key (`2026-W49`), so every day of the same Monday-Sunday week shares one
+ * weekly retention slot. Using the day-of-month here made the key change daily and turned
+ * `keepWeekly` into `keepNDays`.
+ */
+export function isoWeekKey(date: Date): string {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNum = d.getUTCDay() || 7; // Monday = 1 ... Sunday = 7
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum); // Thursday decides the ISO week-year
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
 export function pruneByRetention(
   dir: string,
   baseName: string,
@@ -504,7 +518,7 @@ export function pruneByRetention(
   for (const f of files) {
     const d = new Date(f.mtime);
     const dayKey = d.toISOString().slice(0, 10);
-    const weekKey = `${d.getUTCFullYear()}-W${Math.ceil((d.getUTCDay() + 1 + (d.getUTCDate() - d.getUTCDay() - 1 + 7) / 7) % 53)}`;
+    const weekKey = isoWeekKey(d);
     const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     const yearKey = `${d.getUTCFullYear()}`;
     let keep = false;
