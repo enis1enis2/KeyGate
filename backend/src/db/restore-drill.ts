@@ -1,0 +1,299 @@
+import { spawn } from 'child_process';
+import fs from 'fs';
+import net from 'net';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { CONFIG } from '../config.js';
+import {
+  appendBackupJournal,
+  backupBaseName,
+  checkKeys,
+  defaultBackupDir,
+  lastBackupInfo,
+  notifyBackupFailure,
+  restoreDatabase,
+  type KeyCheckResult,
+} from './backup.js';
+import { verifyBackupManifest, type ManifestCheck } from './manifest.js';
+
+export interface RestoreDrillBootContext {
+  dbPath: string;
+  port: number;
+  env: Record<string, string | undefined>;
+}
+
+export interface RestoreDrillBooted {
+  stop: () => Promise<void>;
+  /** Optional captured child output, included when health never becomes ready. */
+  logs?: () => string;
+}
+
+export type RestoreDrillBoot = (context: RestoreDrillBootContext) => Promise<RestoreDrillBooted>;
+
+export interface RestoreDrillOptions {
+  /** Live database path; used only to derive defaults and the journal location. */
+  dbPath?: string;
+  backupDir?: string;
+  baseName?: string;
+  /** Scratch directory. When omitted the drill creates and removes its own temp directory. */
+  scratchDir?: string;
+  healthTimeoutMs?: number;
+  /** Keep a drill-owned scratch directory even on success (debugging). */
+  keepScratch?: boolean;
+  /** Injectable for tests; defaults to booting `dist/index.js` (or tsx in development). */
+  boot?: RestoreDrillBoot;
+}
+
+export interface RestoreDrillResult {
+  ok: boolean;
+  backup: string | null;
+  scratchDb: string;
+  healthUrl: string;
+  healthBody: unknown;
+  keyCheck: KeyCheckResult | null;
+  manifest: ManifestCheck | null;
+  errors: string[];
+  durationMs: number;
+}
+
+function packageRoot(): string {
+  // src/db/restore-drill.ts and dist/db/restore-drill.js both sit two levels below the package root.
+  return path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+}
+
+function serverCommand(): { command: string; args: string[]; cwd: string } {
+  const root = packageRoot();
+  const distEntry = path.join(root, 'dist', 'index.js');
+  if (fs.existsSync(distEntry)) {
+    return { command: process.execPath, args: [distEntry], cwd: root };
+  }
+  const tsxCli = path.join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  if (fs.existsSync(tsxCli)) {
+    return { command: process.execPath, args: [tsxCli, path.join(root, 'src', 'index.ts')], cwd: root };
+  }
+  throw new Error(
+    'Cannot boot the gateway for the restore drill: build the backend (dist/index.js) or install the tsx dev dependency.'
+  );
+}
+
+function childEnv(dbPath: string, port: number): Record<string, string | undefined> {
+  return {
+    ...process.env,
+    KEYGATE_DB_PATH: dbPath,
+    HOST: '127.0.0.1',
+    PORT: String(port),
+    // The drill's child must not start its own schedulers or touch the live backup directory.
+    KEYGATE_BACKUP_INTERVAL_HOURS: '0',
+    KEYGATE_RESTORE_DRILL_INTERVAL_HOURS: '0',
+  };
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function bootServerProcess(context: RestoreDrillBootContext): Promise<RestoreDrillBooted> {
+  const { command, args, cwd } = serverCommand();
+  const child = spawn(command, args, {
+    cwd,
+    env: context.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  let output = '';
+  const append = (chunk: Buffer) => {
+    output = `${output}${chunk.toString()}`.slice(-4000);
+  };
+  child.stdout?.on('data', append);
+  child.stderr?.on('data', append);
+
+  let exited = false;
+  const exitPromise = new Promise<number | null>((resolve) => {
+    child.once('exit', (code) => {
+      exited = true;
+      resolve(code);
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', reject);
+  });
+
+  return {
+    logs: () => output.trim(),
+    stop: async () => {
+      if (exited) return;
+      child.kill('SIGTERM');
+      const force = setTimeout(() => {
+        if (!exited) child.kill('SIGKILL');
+      }, 5000);
+      await exitPromise;
+      clearTimeout(force);
+    },
+  };
+}
+
+async function waitForHealthy(url: string, timeoutMs: number): Promise<unknown> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = '';
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      const body = (await res.json()) as { status?: string; database?: string };
+      if (res.ok && body.status === 'healthy' && body.database === 'ok') return body;
+      lastError = `HTTP ${res.status} ${JSON.stringify(body)}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`/healthz did not become healthy within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`);
+}
+
+/**
+ * Restores the newest backup into a scratch database, boots a gateway against it, checks
+ * `/healthz` and decrypts every upstream key. Any problem is collected in `errors`; the drill
+ * never touches the live database and always stops the child process it started.
+ */
+export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promise<RestoreDrillResult> {
+  const started = Date.now();
+  const dbPath = options.dbPath ?? CONFIG.dbPath;
+  const backupDir = options.backupDir ?? defaultBackupDir(dbPath);
+  const baseName = options.baseName ?? backupBaseName(dbPath);
+  const timeoutMs = options.healthTimeoutMs ?? CONFIG.restoreDrill.timeoutMs;
+
+  const errors: string[] = [];
+  let backup: string | null = null;
+  let manifest: ManifestCheck | null = null;
+  let keyCheck: KeyCheckResult | null = null;
+  let healthBody: unknown = null;
+  let healthUrl = '';
+  let booted: RestoreDrillBooted | null = null;
+  let createdScratch = false;
+  let scratchDir = options.scratchDir ?? '';
+  let scratchDb = '';
+
+  try {
+    const info = lastBackupInfo(backupDir, baseName);
+    if (!info.path) throw new Error(`No backup found in ${backupDir} for ${baseName}`);
+    backup = info.path;
+
+    manifest = verifyBackupManifest(backup);
+    if (!manifest.ok) {
+      throw new Error(`backup manifest check failed: ${manifest.issues.join('; ')}`);
+    }
+
+    if (!scratchDir) {
+      scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-drill-'));
+      createdScratch = true;
+    } else {
+      fs.mkdirSync(scratchDir, { recursive: true });
+    }
+    scratchDb = path.join(scratchDir, 'keygate.sqlite');
+
+    restoreDatabase(backup, scratchDb);
+    keyCheck = checkKeys(scratchDb);
+    if (keyCheck.undecryptable > 0) {
+      throw new Error(
+        `key check failed: ${keyCheck.undecryptable} of ${keyCheck.total} upstream keys are undecryptable ` +
+          `(${keyCheck.undecryptableRows.map((row) => row.id).slice(0, 5).join(', ')})`
+      );
+    }
+
+    const port = await freePort();
+    healthUrl = `http://127.0.0.1:${port}/healthz`;
+    const boot = options.boot ?? bootServerProcess;
+    booted = await boot({ dbPath: scratchDb, port, env: childEnv(scratchDb, port) });
+    healthBody = await waitForHealthy(healthUrl, timeoutMs);
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  } finally {
+    if (booted) {
+      try {
+        await booted.stop();
+      } catch (err) {
+        errors.push(`failed to stop drill server: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (!options.keepScratch && errors.length === 0 && createdScratch) {
+      fs.rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }
+
+  const result: RestoreDrillResult = {
+    ok: errors.length === 0,
+    backup,
+    scratchDb,
+    healthUrl,
+    healthBody,
+    keyCheck,
+    manifest,
+    errors,
+    durationMs: Date.now() - started,
+  };
+
+  try {
+    appendBackupJournal(dbPath, {
+      action: 'restore-drill',
+      backup: result.backup,
+      ok: result.ok,
+      errors: result.errors,
+      durationMs: result.durationMs,
+    });
+  } catch {
+    // Journaling is best-effort; the drill result is still returned and logged by the caller.
+  }
+
+  if (!result.ok && CONFIG.backup.alertWebhook) {
+    void notifyBackupFailure(CONFIG.backup.alertWebhook, {
+      event: 'restore-drill-failed',
+      backup: result.backup,
+      errors: result.errors,
+    });
+  }
+
+  return result;
+}
+
+let drillTimer: ReturnType<typeof setInterval> | null = null;
+let drillInFlight = false;
+
+/** Starts the in-process drill interval. `0` disables it (the default). */
+export function startRestoreDrillScheduler(intervalHours: number): void {
+  if (drillTimer || intervalHours <= 0) return;
+  drillTimer = setInterval(() => {
+    if (drillInFlight) return;
+    drillInFlight = true;
+    void runRestoreDrill()
+      .then((result) => {
+        if (result.ok) {
+          console.log(`[RestoreDrill] OK: restored ${result.backup} and reached /healthz in ${result.durationMs}ms`);
+        } else {
+          console.error(`[RestoreDrill] FAILED: ${result.errors.join('; ')}`);
+        }
+      })
+      .catch((err) => console.error('[RestoreDrill] FAILED:', err))
+      .finally(() => {
+        drillInFlight = false;
+      });
+  }, intervalHours * 60 * 60 * 1000);
+}
+
+export function stopRestoreDrillScheduler(): void {
+  if (drillTimer) {
+    clearInterval(drillTimer);
+    drillTimer = null;
+  }
+}

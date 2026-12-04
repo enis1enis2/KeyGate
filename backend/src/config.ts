@@ -278,6 +278,10 @@ export const CONFIG = {
       yearly: parseNonNegativeInt('KEYGATE_BACKUP_GFS_YEARLY', 3),
     },
   },
+  restoreDrill: {
+    intervalHours: parseNonNegativeInt('KEYGATE_RESTORE_DRILL_INTERVAL_HOURS', 0),
+    timeoutMs: parsePositiveInt('KEYGATE_RESTORE_DRILL_TIMEOUT_MS', 30000),
+  },
   logLevel: process.env.LOG_LEVEL || 'info',
   metricsRetentionDays: parsePositiveInt('METRICS_RETENTION_DAYS', 30),
   // DECISION: Chat prompt/response history is opt-out because it may contain private data.
