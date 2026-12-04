@@ -4,6 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import Database from 'better-sqlite3';
 import { decryptSecret } from '../crypto.js';
+import { assertBackupManifest, verifyBackupManifest, writeBackupManifest, type ManifestCheck } from './manifest.js';
 
 /** How many pre-migration snapshots to keep next to the database. */
 export const PRE_MIGRATION_SNAPSHOT_LIMIT = 3;
@@ -56,6 +57,7 @@ export function createSnapshot(db: Database.Database, destination: string): stri
     throw new Error(`Refusing to overwrite an existing snapshot: ${destination}`);
   }
   db.prepare('VACUUM INTO ?').run(destination);
+  writeBackupManifest(destination);
   return destination;
 }
 
@@ -184,7 +186,13 @@ function installVerifiedDatabase(staged: string, targetPath: string): void {
  * rollback), so a failed or interrupted restore leaves the previous database in place. Stale
  * `-wal`/`-shm` files are removed. Stop the gateway (or the container) before calling this.
  */
-export function restoreDatabase(source: string, targetPath: string): RestoreResult {
+export interface RestoreOptions {
+  /** Restore even when the sidecar is corrupt or incompatible (operator override). */
+  allowManifestMismatch?: boolean;
+}
+
+export function restoreDatabase(source: string, targetPath: string, options: RestoreOptions = {}): RestoreResult {
+  assertBackupManifest(source, { allowMismatch: options.allowManifestMismatch });
   assertValidBackup(source);
 
   let safetySnapshot: string | null = null;
@@ -275,10 +283,10 @@ export function newestPreMigrationSnapshot(dbPath: string): string | null {
   return path.join(path.dirname(dbPath), snaps[snaps.length - 1]!);
 }
 
-export function rollbackDatabase(dbPath: string): RestoreResult {
+export function rollbackDatabase(dbPath: string, options: RestoreOptions = {}): RestoreResult {
   const snap = newestPreMigrationSnapshot(dbPath);
   if (!snap) throw new Error('No pre-migration snapshot found to roll back to.');
-  return restoreDatabase(snap, dbPath);
+  return restoreDatabase(snap, dbPath, options);
 }
 
 export interface RestoreDryRun {
@@ -287,6 +295,7 @@ export interface RestoreDryRun {
   sourceExists: boolean;
   targetExists: boolean;
   verification: ReturnType<typeof verifyBackup>;
+  manifest: ManifestCheck;
   keyCheck: KeyCheckResult | null;
   schemaVersion: number | null;
   tableCounts: Record<string, number>;
@@ -294,6 +303,7 @@ export interface RestoreDryRun {
 
 export function dryRunRestore(source: string, targetPath: string): RestoreDryRun {
   const verification = verifyBackup(source);
+  const manifest = verifyBackupManifest(source);
   let keyCheck: KeyCheckResult | null = null;
   let schemaVersion: number | null = null;
   const tableCounts: Record<string, number> = {};
@@ -321,10 +331,11 @@ export function dryRunRestore(source: string, targetPath: string): RestoreDryRun
       db.close();
     }
   }
-  return { source, targetPath, sourceExists: fs.existsSync(source), targetExists: fs.existsSync(targetPath), verification, keyCheck, schemaVersion, tableCounts };
+  return { source, targetPath, sourceExists: fs.existsSync(source), targetExists: fs.existsSync(targetPath), verification, manifest, keyCheck, schemaVersion, tableCounts };
 }
 
-export function blueGreenRestore(source: string, targetPath: string): RestoreResult {
+export function blueGreenRestore(source: string, targetPath: string, options: RestoreOptions = {}): RestoreResult {
+  assertBackupManifest(source, { allowMismatch: options.allowManifestMismatch });
   assertValidBackup(source);
   const tmp = `${targetPath}.restored-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
   fs.copyFileSync(source, tmp);
@@ -419,6 +430,7 @@ export function applyProfileMinimal(snapshotPath: string): void {
   } finally {
     db.close();
   }
+  writeBackupManifest(snapshotPath);
 }
 
 export async function backupDatabaseWithProgress(
@@ -447,12 +459,19 @@ export async function backupDatabaseWithProgress(
   // The progress API can finish with a file that failed mid-write, so verify like every other
   // backup path before the caller reports success.
   assertValidBackup(destination);
+  writeBackupManifest(destination);
   return destination;
 }
 
 export function listBackups(dir: string, baseName = 'keygate'): string[] {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((n) => n.startsWith(`${baseName}.backup-`) || n.startsWith(`${baseName}.pre-`)).sort();
+}
+
+function removeBackupWithSidecars(dir: string, name: string): void {
+  for (const suffix of ['', '.manifest.json', '.sig']) {
+    fs.rmSync(path.join(dir, `${name}${suffix}`), { force: true });
+  }
 }
 
 export function pruneBackups(dir: string, baseName: string, keepCount: number, keepDays: number): string[] {
@@ -466,7 +485,7 @@ export function pruneBackups(dir: string, baseName: string, keepCount: number, k
   const removed: string[] = [];
   for (const f of files) {
     if (now - f.mtime > maxAgeMs) {
-      fs.rmSync(path.join(dir, f.name), { force: true });
+      removeBackupWithSidecars(dir, f.name);
       removed.push(f.name);
     }
   }
@@ -474,7 +493,7 @@ export function pruneBackups(dir: string, baseName: string, keepCount: number, k
   const excess = Math.max(0, remaining.length - keepCount);
   for (let i = 0; i < excess; i++) {
     const f = remaining[i]!;
-    fs.rmSync(path.join(dir, f.name), { force: true });
+    removeBackupWithSidecars(dir, f.name);
     removed.push(f.name);
   }
   return removed;
@@ -527,7 +546,7 @@ export function pruneByRetention(
     else if (monthlySlots.size < keepMonthly && !monthlySlots.has(monthKey)) { monthlySlots.add(monthKey); keep = true; }
     else if (yearlySlots.size < keepYearly && !yearlySlots.has(yearKey)) { yearlySlots.add(yearKey); keep = true; }
     if (!keep) {
-      fs.rmSync(path.join(dir, f.name), { force: true });
+      removeBackupWithSidecars(dir, f.name);
       removed.push(f.name);
     }
   }
@@ -613,6 +632,7 @@ export function anonymizeBackup(src: string, dest: string): string {
     db.close();
   }
   fs.chmodSync(dest, 0o600);
+  writeBackupManifest(dest);
   return dest;
 }
 
@@ -802,6 +822,7 @@ export async function onlineBackupDatabase(dbPath: string, dest: string): Promis
     db.close();
   }
   assertValidBackup(dest);
+  writeBackupManifest(dest);
   return dest;
 }
 
