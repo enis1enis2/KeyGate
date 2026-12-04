@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import client from 'prom-client';
 import { RequestLogRepo, ApiKeyRepo, ProviderRepo } from '../db/index.js';
 import { CONFIG } from '../config.js';
-import { backupBaseName, defaultBackupDir, lastBackupInfo, lastBackupSize } from '../db/backup.js';
+import { backupBaseName, defaultBackupDir, getBackupOpsStatus, lastBackupInfo, lastBackupSize } from '../db/backup.js';
 import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
 import {
   registry,
@@ -33,6 +33,31 @@ const backupAgeGauge = new client.Gauge({
 const backupSizeGauge = new client.Gauge({
   name: 'keygate_last_backup_size_bytes',
   help: 'Size of the most recent backup in bytes (-1 if none)',
+  registers: [registry],
+});
+const backupCountGauge = new client.Gauge({
+  name: 'keygate_backup_count',
+  help: 'Number of backup snapshots in the backup directory',
+  registers: [registry],
+});
+const backupTotalBytesGauge = new client.Gauge({
+  name: 'keygate_backup_total_bytes',
+  help: 'Total size of all backup snapshots in bytes',
+  registers: [registry],
+});
+const backupFreeBytesGauge = new client.Gauge({
+  name: 'keygate_backup_disk_free_bytes',
+  help: 'Free space on the backup volume in bytes (-1 if unknown)',
+  registers: [registry],
+});
+const backupVerifiedGauge = new client.Gauge({
+  name: 'keygate_backup_verified',
+  help: 'Last periodic verification result (1 = ok, 0 = failed, -1 = never verified)',
+  registers: [registry],
+});
+const backupStaleGauge = new client.Gauge({
+  name: 'keygate_backup_stale',
+  help: 'Whether the newest backup is older than the staleness threshold',
   registers: [registry],
 });
 
@@ -71,6 +96,12 @@ export const metricsRoutes: FastifyPluginAsync = async (fastify) => {
     backupAgeGauge.set(backupAge === null ? -1 : Math.floor(backupAge / 1000));
     const bSize = lastBackupSize(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath));
     backupSizeGauge.set(bSize === null ? -1 : bSize);
+    const ops = getBackupOpsStatus(CONFIG.dbPath, { staleAfterHours: CONFIG.backup.staleAfterHours });
+    backupCountGauge.set(ops.count);
+    backupTotalBytesGauge.set(ops.totalBytes);
+    backupFreeBytesGauge.set(ops.freeBytes === null ? -1 : ops.freeBytes);
+    backupVerifiedGauge.set(ops.lastVerifiedAt === null ? -1 : ops.lastVerifyError === null ? 1 : 0);
+    backupStaleGauge.set(ops.stale ? 1 : 0);
 
     const metricsStr = await registry.metrics();
     return reply.header('Content-Type', registry.contentType).send(metricsStr);

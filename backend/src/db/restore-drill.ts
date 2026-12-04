@@ -9,7 +9,9 @@ import {
   appendBackupJournal,
   backupBaseName,
   checkKeys,
+  deepVerify,
   defaultBackupDir,
+  diffBackups,
   lastBackupInfo,
   notifyBackupFailure,
   restoreDatabase,
@@ -252,6 +254,26 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
 
     restoreDatabase(backup, scratchDb);
     throwIfAborted(signal);
+
+    // A backup that opens is not enough: the restored copy must keep integrity, foreign keys and
+    // every row the manifest recorded in the original snapshot.
+    const deep = deepVerify(scratchDb);
+    if (!deep.ok) {
+      throw new Error(
+        `restored database failed deep verification: integrity=${deep.integrity}` +
+          (deep.foreignKeyErrors.length ? `; fk=${deep.foreignKeyErrors.join(', ')}` : '') +
+          (deep.invariantErrors.length ? `; invariants=${deep.invariantErrors.join(', ')}` : '')
+      );
+    }
+    const rowDiff = diffBackups(backup, scratchDb);
+    const rowMismatches = Object.entries(rowDiff).filter(([, counts]) => counts.a !== counts.b);
+    if (rowMismatches.length > 0) {
+      throw new Error(
+        `restored database row counts differ from the backup: ${rowMismatches
+          .map(([table, counts]) => `${table} ${counts.a}->${counts.b}`)
+          .join(', ')}`
+      );
+    }
 
     keyCheck = checkKeys(scratchDb);
     if (keyCheck.undecryptable > 0) {

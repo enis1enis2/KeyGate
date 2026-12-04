@@ -271,6 +271,13 @@ export const CONFIG = {
     requiredWithinHours: parseNonNegativeInt('KEYGATE_BACKUP_REQUIRED_WITHIN_HOURS', 24),
     passphrase: process.env.KEYGATE_BACKUP_PASSPHRASE || '',
     alertWebhook: process.env.KEYGATE_BACKUP_ALERT_WEBHOOK || '',
+    staleAfterHours: parseNonNegativeInt('KEYGATE_BACKUP_STALE_AFTER_HOURS', 48),
+    verifyIntervalHours: parseNonNegativeInt('KEYGATE_BACKUP_VERIFY_INTERVAL_HOURS', 168),
+    verifyCount: parsePositiveInt('KEYGATE_BACKUP_VERIFY_COUNT', 3),
+    maxDirBytes: parseNonNegativeInt('KEYGATE_BACKUP_MAX_DIR_BYTES', 0),
+    minFreeBytes: parseNonNegativeInt('KEYGATE_BACKUP_MIN_FREE_BYTES', 0),
+    heartbeatUrl: process.env.KEYGATE_BACKUP_HEARTBEAT_URL || '',
+    immutableDir: process.env.KEYGATE_BACKUP_IMMUTABLE_DIR || '',
     gfs: {
       daily: parseNonNegativeInt('KEYGATE_BACKUP_GFS_DAILY', 7),
       weekly: parseNonNegativeInt('KEYGATE_BACKUP_GFS_WEEKLY', 4),
