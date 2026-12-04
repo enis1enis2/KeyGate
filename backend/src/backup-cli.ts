@@ -21,6 +21,7 @@ import {
   verifyBackupEd25519,
   assertBackupSignature,
   encryptFileWithKey,
+  encryptedBackupFormat,
   materializeBackup,
   applyProfileMinimal,
   anonymizeBackup,
@@ -97,8 +98,10 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   if (!opts.decrypt && !opts.decompress) return file;
 
   const passphrase = process.env.KEYGATE_BACKUP_PASSPHRASE;
-  if (opts.decrypt && !passphrase) {
-    console.error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt');
+  // KG2 archives use the dedicated key; only KG1 archives need the passphrase.
+  const format = encryptedBackupFormat(file);
+  if (opts.decrypt && format !== 'KG2' && !passphrase) {
+    console.error('KEYGATE_BACKUP_PASSPHRASE required to decrypt this KG1 archive');
     process.exit(2);
   }
   // DECISION: plaintext intermediates go into a private mkdtemp directory, never next to the
