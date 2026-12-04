@@ -1,5 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { CONFIG } from '../config.js';
 import { ChatHistoryRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 
 // Per-pool chat history: prompt/answer pairs captured from gateway chat completions.
 // Only message text is exposed here — no request headers, secrets, or raw bodies.
@@ -23,6 +25,9 @@ export const historyRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.delete('/api/history/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (ChatHistoryRepo.getById(id)) {
+      snapshotBeforeDestructive(CONFIG.dbPath);
+    }
     const deleted = ChatHistoryRepo.deleteById(id);
     return reply.send({ success: deleted });
   });
@@ -30,8 +35,14 @@ export const historyRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete('/api/history', async (request, reply) => {
     const query = request.query as { pool?: string };
     if (typeof query.pool === 'string' && query.pool) {
+      if (ChatHistoryRepo.getByPool(query.pool, 1).length > 0) {
+        snapshotBeforeDestructive(CONFIG.dbPath);
+      }
       const removed = ChatHistoryRepo.deleteByPool(query.pool);
       return reply.send({ success: true, removed });
+    }
+    if (ChatHistoryRepo.getPools().length > 0) {
+      snapshotBeforeDestructive(CONFIG.dbPath);
     }
     const removed = ChatHistoryRepo.clearAll();
     return reply.send({ success: true, removed });

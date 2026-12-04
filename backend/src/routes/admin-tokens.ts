@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'crypto';
 import { CONFIG, isValidAdminActorName } from '../config.js';
 import { AdminTokenRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import { readBearerToken } from '../auth.js';
 import { generateGatewayToken, hashToken } from '../crypto.js';
 import { idParams, trimmedString } from './schemas.js';
@@ -119,6 +120,8 @@ async function rotateAdminToken(request: FastifyRequest, reply: FastifyReply) {
     );
   }
 
+  // Rotation invalidates the credential in the snapshot row; fail closed if the backup cannot be written.
+  snapshotBeforeDestructive(CONFIG.dbPath);
   const body = (request.body ?? {}) as { expires_in_days?: number };
   const token = generateGatewayToken('kg-admin');
   const expiresAt = expiresAtFromDays(body.expires_in_days);
@@ -158,6 +161,7 @@ async function rotateOwnAdminToken(request: FastifyRequest, reply: FastifyReply)
     return reply.status(401).send({ error: 'Presented admin token is no longer active.' });
   }
 
+  snapshotBeforeDestructive(CONFIG.dbPath);
   const body = (request.body ?? {}) as { expires_in_days?: number };
   const token = generateGatewayToken('kg-admin');
   const expiresAt = expiresAtFromDays(body.expires_in_days);
@@ -205,6 +209,13 @@ async function revokeAdminToken(request: FastifyRequest, reply: FastifyReply) {
   if (blocked) return blocked;
 
   const { id } = request.params as { id: string };
+  if (!AdminTokenRepo.getById(id)) {
+    return reply.status(404).send({ error: 'Admin token not found.' });
+  }
+  if (AdminTokenRepo.getById(id)?.is_active) {
+    // A revoked admin credential cannot be restored through the API.
+    snapshotBeforeDestructive(CONFIG.dbPath);
+  }
   if (!AdminTokenRepo.revoke(id)) {
     return reply.status(404).send({ error: 'Admin token not found.' });
   }

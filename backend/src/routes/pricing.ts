@@ -1,5 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { CONFIG } from '../config.js';
 import { PricingRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import type { ModelPricingRecord } from '../types/index.js';
 import { idParams, nonNegativeNumber, trimmedString } from './schemas.js';
 
@@ -50,6 +52,9 @@ export const pricingRoutes: FastifyPluginAsync = async (fastify) => {
 
   fastify.delete('/api/pricing/:id', { schema: { params: idParams } }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (PricingRepo.getAll().some((row) => row.id === id)) {
+      snapshotBeforeDestructive(CONFIG.dbPath);
+    }
     return reply.send({ success: PricingRepo.delete(id) });
   });
 };
