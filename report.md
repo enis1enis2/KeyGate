@@ -1694,5 +1694,7 @@ and covered by regression tests. Backend suite is now **250 tests / 24 files**.
 
 **GitHub state:** `main@ea77993`, 0 open PRs, 0 Dependabot/code-scanning/secret-scanning alerts,
 CI/CodeQL/Release green, required checks strict. Open issues #60–#66 are backup/ops enhancements.
-**Residual gap:** `Playwright (image)` and the Docker Compose smoke job run in CI but are not among
-the six required status checks, so an e2e/compose regression cannot block a merge.
+**Governance:** `Playwright (image)` and `Docker Compose smoke` are now among the **eight** required
+status checks on `main` (alongside `Backend (22)`, `Backend (26)`, `Frontend (22)`, `Frontend (26)`,
+`Docker image` and `Analyze JavaScript/TypeScript`), so a failing e2e or compose run blocks a merge.
+The earlier note describing them as advisory is superseded.
