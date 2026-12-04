@@ -10,7 +10,11 @@
 // The script is idempotent: rows already on the current version are skipped, and a row that
 // cannot be decrypted is left untouched and reported instead of being destroyed.
 
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { CONFIG } from './config.js';
 import { getDb, closeDb } from './db/index.js';
+import { snapshotBeforeDestructive } from './db/backup.js';
 import {
   CURRENT_KEY_VERSION,
   decryptSecret,
@@ -27,8 +31,23 @@ interface KeyRow {
   key_version: number;
 }
 
-function main(): void {
+export interface RotationResult {
+  snapshot: string;
+  examined: number;
+  rewritten: number;
+  skipped: number;
+  failed: string[];
+}
+
+/**
+ * Re-encrypts every upstream key with the current master key.
+ *
+ * A rollback snapshot is taken first; if it cannot be written the rotation aborts before any row
+ * is touched. The caller owns the database handle: this function never closes it.
+ */
+export function rotateMasterKey(): RotationResult {
   const db = getDb();
+  const snapshot = snapshotBeforeDestructive(CONFIG.dbPath);
   const rows = db
     .prepare(`SELECT id, key_name, encrypted_key, iv, tag, key_version FROM api_keys`)
     .all() as KeyRow[];
@@ -68,13 +87,19 @@ function main(): void {
   });
   rotate();
 
-  console.log(`Rows examined : ${rows.length}`);
-  console.log(`Re-encrypted  : ${rewritten}`);
-  console.log(`Already current: ${skipped}`);
+  return { snapshot, examined: rows.length, rewritten, skipped, failed };
+}
 
-  if (failed.length > 0) {
-    console.error(`Could not decrypt ${failed.length} row(s):`);
-    for (const name of failed) console.error(`  - ${name}`);
+function main(): void {
+  const result = rotateMasterKey();
+  console.log(`Safety snapshot: ${result.snapshot}`);
+  console.log(`Rows examined : ${result.examined}`);
+  console.log(`Re-encrypted  : ${result.rewritten}`);
+  console.log(`Already current: ${result.skipped}`);
+
+  if (result.failed.length > 0) {
+    console.error(`Could not decrypt ${result.failed.length} row(s):`);
+    for (const name of result.failed) console.error(`  - ${name}`);
     console.error(
       'These rows still use an unknown key. Restore the previous master key in ' +
         'KEYGATE_MASTER_KEY_PREVIOUS and run this script again.'
@@ -85,4 +110,14 @@ function main(): void {
   closeDb();
 }
 
-main();
+// Run only when this file is the entry point (tsx/node dist), never when a test imports it.
+let executedDirectly = false;
+try {
+  const entry = process.argv[1];
+  executedDirectly =
+    Boolean(entry) &&
+    path.resolve(entry!).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+} catch {
+  executedDirectly = false;
+}
+if (executedDirectly) main();

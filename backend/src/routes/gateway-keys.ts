@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'crypto';
 import { CONFIG } from '../config.js';
 import { GatewayKeyRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import { generateGatewayToken } from '../crypto.js';
 import { idParams, nonNegativeInteger, trimmedString } from './schemas.js';
 import {
@@ -179,6 +180,9 @@ async function revokeGatewayKey(request: FastifyRequest, reply: FastifyReply) {
 
 async function deleteGatewayKey(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
+  if (!GatewayKeyRepo.getById(id)) return reply.send({ success: false });
+  // Keep a rollback point before the client credential is destroyed.
+  snapshotBeforeDestructive(CONFIG.dbPath);
   return reply.send({ success: GatewayKeyRepo.delete(id) });
 }
 
