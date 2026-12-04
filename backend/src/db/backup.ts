@@ -30,6 +30,22 @@ export function snapshotPath(dbPath: string, reason: SnapshotReason): string {
 }
 
 /**
+ * Directory scheduled backups and the CLI write to when no explicit `--out` is given.
+ *
+ * DECISION: `backupDatabase` writes into `<db dir>/backups`, but readers (health, metrics, the
+ * migration gate) used to scan `<db dir>` itself, so a scheduled backup was never seen. Every
+ * writer and reader now derives the location here.
+ */
+export function defaultBackupDir(dbPath: string): string {
+  return path.join(path.dirname(dbPath), 'backups');
+}
+
+/** Filename prefix shared by every backup of `dbPath` (e.g. `keygate` for `keygate.sqlite`). */
+export function backupBaseName(dbPath: string): string {
+  return path.basename(dbPath, path.extname(dbPath));
+}
+
+/**
  * Writes a consistent copy of an open database with `VACUUM INTO`. Safe while the gateway is
  * running: SQLite produces a transactionally consistent file, unlike copying the database,
  * `-wal` and `-shm` files by hand.
@@ -93,7 +109,7 @@ export function assertValidBackup(file: string): void {
 /** Copies the live database into `outDir` (default: `<db dir>/backups`) and verifies the result. */
 export function backupDatabase(dbPath: string, outDir?: string): string {
   const destination = path.join(
-    outDir ?? path.join(path.dirname(dbPath), 'backups'),
+    outDir ?? defaultBackupDir(dbPath),
     path.basename(snapshotPath(dbPath, 'backup'))
   );
   const db = new Database(dbPath, { fileMustExist: true });
@@ -112,10 +128,61 @@ export interface RestoreResult {
   safetySnapshot: string | null;
 }
 
+/** Flushes a file's bytes so a crash after rename cannot leave a truncated database behind. */
+function fsyncFile(file: string): void {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Best-effort durability for the rename itself. Opening a directory for fsync is a POSIX
+// capability; on Windows it throws, and the rename is already atomic there via the two-step swap.
+function fsyncDir(dir: string): void {
+  try {
+    const fd = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(fd); } catch { /* ignore */ } finally { fs.closeSync(fd); }
+  } catch { /* not supported on this platform */ }
+}
+
 /**
- * Restores a verified snapshot over `targetPath`. The current database is snapshotted first, and
- * stale `-wal`/`-shm` files are removed, so the next start opens the restored file rather than a
- * WAL belonging to the old one. Stop the gateway (or the container) before calling this.
+ * Installs an already-copied staging file at `targetPath` without ever exposing a partially
+ * written database: the copy is fsynced and re-verified first, then swapped in with a
+ * same-directory rename. If the swap fails the displaced database is put back.
+ */
+function installVerifiedDatabase(staged: string, targetPath: string): void {
+  fsyncFile(staged);
+  assertValidBackup(staged);
+
+  if (fs.existsSync(targetPath)) {
+    const displaced = `${targetPath}.replaced-${crypto.randomBytes(8).toString('hex')}`;
+    fs.renameSync(targetPath, displaced);
+    try {
+      fs.renameSync(staged, targetPath);
+    } catch (err) {
+      fs.renameSync(displaced, targetPath);
+      throw err;
+    }
+    fs.rmSync(displaced, { force: true });
+  } else {
+    fs.renameSync(staged, targetPath);
+  }
+  fsyncDir(path.dirname(targetPath));
+
+  // A `-wal`/`-shm` pair from the replaced database must not be paired with the new file.
+  for (const suffix of ['-wal', '-shm']) {
+    const stale = `${targetPath}${suffix}`;
+    if (fs.existsSync(stale)) fs.rmSync(stale);
+  }
+}
+
+/**
+ * Restores a verified snapshot over `targetPath`. The current database is snapshotted first, the
+ * new file is staged and re-verified, and only then swapped in with an atomic rename (with
+ * rollback), so a failed or interrupted restore leaves the previous database in place. Stale
+ * `-wal`/`-shm` files are removed. Stop the gateway (or the container) before calling this.
  */
 export function restoreDatabase(source: string, targetPath: string): RestoreResult {
   assertValidBackup(source);
@@ -131,10 +198,12 @@ export function restoreDatabase(source: string, targetPath: string): RestoreResu
     }
   }
 
-  fs.copyFileSync(source, targetPath);
-  for (const suffix of ['-wal', '-shm']) {
-    const stale = `${targetPath}${suffix}`;
-    if (fs.existsSync(stale)) fs.rmSync(stale);
+  const staged = `${targetPath}.restore-${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
+  try {
+    fs.copyFileSync(source, staged);
+    installVerifiedDatabase(staged, targetPath);
+  } finally {
+    if (fs.existsSync(staged)) fs.rmSync(staged, { force: true });
   }
   return { restoredFrom: source, safetySnapshot };
 }
@@ -257,9 +326,8 @@ export function dryRunRestore(source: string, targetPath: string): RestoreDryRun
 
 export function blueGreenRestore(source: string, targetPath: string): RestoreResult {
   assertValidBackup(source);
-  const tmp = `${targetPath}.restored-${Date.now()}`;
+  const tmp = `${targetPath}.restored-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
   fs.copyFileSync(source, tmp);
-  assertValidBackup(tmp);
   let safetySnapshot: string | null = null;
   if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
     const current = new Database(targetPath, { fileMustExist: true });
@@ -270,24 +338,12 @@ export function blueGreenRestore(source: string, targetPath: string): RestoreRes
       current.close();
     }
   }
-  if (fs.existsSync(targetPath)) {
-    const backup = `${targetPath}.pre-swap-${Date.now()}`;
-    fs.renameSync(targetPath, backup);
-    try {
-      fs.renameSync(tmp, targetPath);
-    } catch (err) {
-      fs.renameSync(backup, targetPath);
-      throw err;
-    }
-    try { fs.rmSync(backup, { force: true }); } catch { /* ignore */ }
-  } else {
-    fs.renameSync(tmp, targetPath);
+  try {
+    // Re-verifies the staged copy, fsyncs it and swaps it in with rollback.
+    installVerifiedDatabase(tmp, targetPath);
+  } finally {
+    if (fs.existsSync(tmp)) try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
   }
-  for (const suffix of ['-wal', '-shm']) {
-    const stale = `${targetPath}${suffix}`;
-    if (fs.existsSync(stale)) fs.rmSync(stale);
-  }
-  if (fs.existsSync(tmp)) try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
   return { restoredFrom: source, safetySnapshot };
 }
 
@@ -321,7 +377,7 @@ export function compressFile(src: string, dest?: string): string {
 export function decompressFile(src: string, dest?: string): string {
   const out = dest ?? src.replace(/\.gz$/, '');
   const data = fs.readFileSync(src);
-  fs.writeFileSync(out, zlib.gunzipSync(data));
+  fs.writeFileSync(out, zlib.gunzipSync(data), { mode: 0o600 });
   return out;
 }
 
@@ -334,7 +390,7 @@ export function encryptFile(src: string, dest: string, passphrase: string): stri
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
   const out = Buffer.concat([Buffer.from('KG1', 'ascii'), salt, iv, tag, enc]);
-  fs.writeFileSync(dest, out);
+  fs.writeFileSync(dest, out, { mode: 0o600 });
   return dest;
 }
 
@@ -349,7 +405,8 @@ export function decryptFile(src: string, dest: string, passphrase: string): stri
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   const plain = Buffer.concat([decipher.update(enc), decipher.final()]);
-  fs.writeFileSync(dest, plain);
+  // The archive holds provider secrets, so the decrypted copy is owner-only from creation.
+  fs.writeFileSync(dest, plain, { mode: 0o600 });
   return dest;
 }
 
@@ -364,15 +421,21 @@ export function applyProfileMinimal(snapshotPath: string): void {
   }
 }
 
-export function backupDatabaseWithProgress(
+export async function backupDatabaseWithProgress(
   dbPath: string,
   destination: string,
   onProgress?: (info: { totalPages: number; remainingPages: number }) => void
-): string {
+): Promise<string> {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  if (fs.existsSync(destination)) {
+    throw new Error(`Refusing to overwrite an existing backup: ${destination}`);
+  }
   const db = new Database(dbPath, { fileMustExist: true });
   db.pragma('busy_timeout = 5000');
   try {
-    db.backup(destination, {
+    // better-sqlite3's online backup API is asynchronous: it yields to writers between pages.
+    // Closing the handle without awaiting it makes every `--progress` backup fail.
+    await db.backup(destination, {
       progress: ({ totalPages, remainingPages }) => {
         if (onProgress) onProgress({ totalPages, remainingPages });
         return 100;
@@ -381,6 +444,9 @@ export function backupDatabaseWithProgress(
   } finally {
     db.close();
   }
+  // The progress API can finish with a file that failed mid-write, so verify like every other
+  // backup path before the caller reports success.
+  assertValidBackup(destination);
   return destination;
 }
 
@@ -422,6 +488,9 @@ export function pruneByRetention(
   keepMonthly: number = 0,
   keepYearly: number = 0
 ): string[] {
+  // Every tier is an opt-in count, so 0 means "this tier is disabled", not "keep nothing".
+  // Without this guard an all-zero configuration would delete the backup that was just written.
+  if (keepDaily <= 0 && keepWeekly <= 0 && keepMonthly <= 0 && keepYearly <= 0) return [];
   if (!fs.existsSync(dir)) return [];
   const files = fs.readdirSync(dir)
     .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
@@ -480,18 +549,56 @@ export function diffBackups(a: string, b: string): Record<string, { a: number; b
   return out;
 }
 
+/**
+ * Produces a shareable export: credentials are replaced, and content that can identify users or
+ * upstream infrastructure is removed rather than merely truncated.
+ *
+ * Scope: `api_keys` secrets, `chat_history` prompts/answers, `request_logs` snippets,
+ * `admin_audit`, managed admin tokens, and `providers.spec_yaml` (base URLs, hostnames and static
+ * headers that may carry credentials). Provider rows survive so the schema and foreign keys stay
+ * valid; model aliases, pricing and routing configuration are operational metadata and are kept.
+ */
 export function anonymizeBackup(src: string, dest: string): string {
   fs.copyFileSync(src, dest);
   const db = new Database(dest);
   db.pragma('busy_timeout = 5000');
   try {
-    db.exec(`UPDATE api_keys SET encrypted_key='REDACTED', iv='00', tag='00', key_prefix='REDACTED', key_suffix='REDACTED';`);
-    db.exec(`DELETE FROM request_logs;`);
-    db.exec(`DELETE FROM admin_audit;`);
+    // Deleted rows should not survive in free pages or the WAL sidecar of the export.
+    db.pragma('secure_delete = ON');
+    db.exec(`UPDATE api_keys SET encrypted_key='REDACTED', iv='00', tag='00', key_prefix='REDACTED', key_suffix='REDACTED', last_error=NULL, disabled_reason=NULL;`);
+    const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all() as Array<{ name: string }>).map(
+      (row) => row.name
+    );
+    // Chat history and request logs carry prompt/response content; the admin tables carry
+    // credential material that has no diagnostic value in a support bundle.
+    for (const table of ['chat_history', 'request_logs', 'admin_audit', 'admin_tokens', 'admin_identity_seeds']) {
+      if (tables.includes(table)) db.exec(`DELETE FROM "${table}";`);
+    }
+    const providers = db.prepare('SELECT id, name FROM providers').all() as Array<{ id: string; name: string }>;
+    const redact = db.prepare('UPDATE providers SET description = NULL, spec_yaml = ? WHERE id = ?');
+    for (const provider of providers) {
+      // JSON is valid YAML, so this stays parseable by every consumer while dropping the
+      // operator's real endpoint, static headers and mapping configuration.
+      redact.run(
+        JSON.stringify({
+          id: provider.id,
+          name: provider.name,
+          base_url: 'https://redacted.invalid',
+          endpoint_paths: {},
+          http_method: 'POST',
+        }),
+        provider.id
+      );
+    }
     db.exec('VACUUM;');
+    // Leaving WAL mode also removes the `-wal`/`-shm` sidecars, which can otherwise retain the
+    // rows that were just deleted.
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.pragma('journal_mode = DELETE');
   } finally {
     db.close();
   }
+  fs.chmodSync(dest, 0o600);
   return dest;
 }
 
@@ -580,6 +687,8 @@ export function startBackupScheduler(
   intervalHours: number,
   keepCount: number,
   keepDays: number,
+  keepDaily: number = 0,
+  keepWeekly: number = 0,
   keepMonthly: number = 0,
   keepYearly: number = 0,
   alertWebhook: string = ''
@@ -589,10 +698,11 @@ export function startBackupScheduler(
   const ms = intervalHours * 60 * 60 * 1000;
   const run = () => {
     try {
-      const dir = path.join(path.dirname(dbPath), 'backups');
+      const dir = defaultBackupDir(dbPath);
+      const base = backupBaseName(dbPath);
       const file = backupDatabase(dbPath, dir);
-      pruneBackups(dir, 'keygate', keepCount, keepDays);
-      pruneByRetention(dir, 'keygate', 0, 0, keepMonthly, keepYearly);
+      pruneBackups(dir, base, keepCount, keepDays);
+      pruneByRetention(dir, base, keepDaily, keepWeekly, keepMonthly, keepYearly);
       appendBackupJournal(dbPath, { action: 'scheduled-backup', file });
       lastScheduledBackup = { at: new Date().toISOString(), path: file, error: null };
     } catch (err) {
@@ -629,8 +739,43 @@ export function compressFileBrotli(src: string, dest?: string): string {
 export function decompressFileBrotli(src: string, dest?: string): string {
   const out = dest ?? src.replace(/\.br$/, '');
   const data = fs.readFileSync(src);
-  fs.writeFileSync(out, zlib.brotliDecompressSync(data));
+  fs.writeFileSync(out, zlib.brotliDecompressSync(data), { mode: 0o600 });
   return out;
+}
+
+/**
+ * Expands a decrypted/decompressed archive into `workDir`, which the caller owns and cleans up.
+ * Compression is read from the archive name before the `.enc` layer is removed: an
+ * `....sqlite.br.enc` file must be brotli-decompressed after decryption, not gunzipped.
+ */
+export function materializeBackup(
+  file: string,
+  workDir: string,
+  opts: { decrypt?: boolean; decompress?: boolean; passphrase?: string }
+): string {
+  let current = file;
+  const archiveStem = file.endsWith('.enc') ? file.slice(0, -4) : file;
+  const compression: 'br' | 'gz' | null = archiveStem.endsWith('.br')
+    ? 'br'
+    : archiveStem.endsWith('.gz')
+      ? 'gz'
+      : null;
+
+  if (opts.decrypt) {
+    if (!opts.passphrase) throw new Error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt');
+    const out = path.join(workDir, 'snapshot.decrypted');
+    decryptFile(current, out, opts.passphrase);
+    fs.chmodSync(out, 0o600);
+    current = out;
+  }
+  if (opts.decompress) {
+    const out = path.join(workDir, 'snapshot.sqlite');
+    if (compression === 'br') decompressFileBrotli(current, out);
+    else decompressFile(current, out); // gzip, and the legacy no-extension fallback
+    fs.chmodSync(out, 0o600);
+    current = out;
+  }
+  return current;
 }
 
 export async function onlineBackupDatabase(dbPath: string, dest: string): Promise<string> {
@@ -657,9 +802,26 @@ export function verifyBackupSignature(file: string, key: string): boolean {
   const sigPath = `${file}.sig`;
   if (!fs.existsSync(sigPath)) return false;
   const expected = fs.readFileSync(sigPath, 'utf8').trim();
+  // timingSafeEqual throws on differing lengths, so validate the shape first instead of letting
+  // a corrupted or truncated signature file turn into an unhandled RangeError.
+  if (!/^[0-9a-f]{64}$/i.test(expected)) return false;
   const data = fs.readFileSync(file);
   const actual = crypto.createHmac('sha256', key).update(data).digest('hex');
   return crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'));
+}
+
+/**
+ * Enforces HMAC attestation when a signing key is configured. A missing, malformed or mismatched
+ * `.sig` is a hard failure: otherwise an attacker who can replace the backup file could present
+ * an unsigned archive and silently bypass the integrity check.
+ */
+export function assertBackupSignature(file: string, key: string | undefined): void {
+  if (!key) return;
+  if (!verifyBackupSignature(file, key)) {
+    throw new Error(
+      `Backup signature is missing or invalid for ${path.basename(file)} (KEYGATE_BACKUP_SIGNING_KEY is set)`
+    );
+  }
 }
 
 export function snapshotBeforeDestructive(dbPath: string): string {

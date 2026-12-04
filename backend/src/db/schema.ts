@@ -195,6 +195,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_history_trace_id ON chat_history(trace_id);
 CREATE TABLE IF NOT EXISTS admin_audit (
   id TEXT PRIMARY KEY,
   actor TEXT NOT NULL,
+  /** Credential that made the request, when it authenticated from the managed token store. */
+  admin_token_id TEXT,
   method TEXT NOT NULL,
   path TEXT NOT NULL,
   status_code INTEGER NOT NULL,

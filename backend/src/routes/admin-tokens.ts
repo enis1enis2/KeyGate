@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'crypto';
-import { isValidAdminActorName } from '../config.js';
+import { CONFIG, isValidAdminActorName } from '../config.js';
 import { AdminTokenRepo } from '../db/index.js';
 import { readBearerToken } from '../auth.js';
 import { generateGatewayToken, hashToken } from '../crypto.js';
@@ -51,6 +51,15 @@ async function createAdminToken(request: FastifyRequest, reply: FastifyReply) {
   const token = generateGatewayToken('kg-admin');
   const expiresAt = expiresAtFromDays(body.expires_in_days);
 
+  // DECISION: actor names identify a person in the audit trail, so two live credentials must not
+  // share one. Without this an operator could mint a second `owner` token and act indistinguishably
+  // from the holder of the original.
+  if (AdminTokenRepo.getAll().some((row) => row.actor === actor && row.is_active)) {
+    return reply.status(409).send({
+      error: `An active admin token for actor "${actor}" already exists. Rotate it instead.`,
+    });
+  }
+
   AdminTokenRepo.create({
     id,
     actor,
@@ -80,6 +89,36 @@ async function rotateAdminToken(request: FastifyRequest, reply: FastifyReply) {
     return reply.status(404).send({ error: 'Admin token not found or already revoked.' });
   }
 
+  // DECISION: rotating a credential is an act that must stay attributable. By default an admin may
+  // only rotate the token that authenticated the request; cross-actor rotation needs an explicit
+  // break-glass flag and is logged with both token ids.
+  if (request.adminTokenId !== id) {
+    if (!CONFIG.tokenLifecycle.allowCrossActorAdmin) {
+      request.log.warn(
+        {
+          actor: request.adminActor,
+          adminTokenId: request.adminTokenId ?? null,
+          targetActor: existing.actor,
+          targetAdminTokenId: id,
+        },
+        'Refused cross-actor admin token rotation'
+      );
+      return reply.status(403).send({
+        error:
+          'Admins may only rotate their own token. Use POST /api/admin-tokens/self/rotate, or set KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true for break-glass rotation.',
+      });
+    }
+    request.log.warn(
+      {
+        actor: request.adminActor,
+        adminTokenId: request.adminTokenId ?? null,
+        targetActor: existing.actor,
+        targetAdminTokenId: id,
+      },
+      'Cross-actor admin token rotation'
+    );
+  }
+
   const body = (request.body ?? {}) as { expires_in_days?: number };
   const token = generateGatewayToken('kg-admin');
   const expiresAt = expiresAtFromDays(body.expires_in_days);
@@ -94,7 +133,7 @@ async function rotateAdminToken(request: FastifyRequest, reply: FastifyReply) {
     return reply.status(404).send({ error: 'Admin token not found or already revoked.' });
   }
 
-  request.log.info({ actor: existing.actor, adminTokenId: id }, 'Admin token rotated');
+  request.log.info({ actor: existing.actor, adminTokenId: id, callerActor: request.adminActor, callerAdminTokenId: request.adminTokenId ?? null }, 'Admin token rotated');
 
   return reply.send({
     success: true,
@@ -154,6 +193,10 @@ async function setAdminTokenExpiry(request: FastifyRequest, reply: FastifyReply)
   if (!updated) {
     return reply.status(404).send({ error: 'Admin token not found or already revoked.' });
   }
+  request.log.info(
+    { actor: request.adminActor, adminTokenId: request.adminTokenId ?? null, targetAdminTokenId: id },
+    'Admin token expiry changed'
+  );
   return reply.send({ success: true, id, expires_at: expiresAt });
 }
 
@@ -165,6 +208,10 @@ async function revokeAdminToken(request: FastifyRequest, reply: FastifyReply) {
   if (!AdminTokenRepo.revoke(id)) {
     return reply.status(404).send({ error: 'Admin token not found.' });
   }
+  request.log.info(
+    { actor: request.adminActor, adminTokenId: request.adminTokenId ?? null, targetAdminTokenId: id },
+    'Admin token revoked'
+  );
   return reply.send({ success: true, id });
 }
 

@@ -196,6 +196,8 @@ export interface TokenLifecycleConfig {
   enabled: boolean;
   /** Default lifetime for newly issued or rotated tokens when the feature is enabled. */
   defaultTtlDays: number;
+  /** Break-glass: allow rotating another actor's token. Off by default so audit stays attributable. */
+  allowCrossActorAdmin: boolean;
 }
 
 const EGRESS_POLICIES: readonly EgressPolicyName[] = ['any', 'no-private', 'allowlist'];
@@ -259,6 +261,7 @@ export const CONFIG = {
   tokenLifecycle: {
     enabled: parseBool('KEYGATE_TOKEN_LIFECYCLE_ENABLED', false),
     defaultTtlDays: parseNonNegativeInt('KEYGATE_TOKEN_TTL_DAYS', 30),
+    allowCrossActorAdmin: parseBool('KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN', false),
   } satisfies TokenLifecycleConfig,
   backup: {
     intervalHours: parseNonNegativeInt('KEYGATE_BACKUP_INTERVAL_HOURS', 0),

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import os from 'os';
@@ -7,19 +7,25 @@ import { fileURLToPath } from 'url';
 import { SCHEMA_SQL } from '../src/db/schema.js';
 import {
   anonymizeBackup,
+  assertBackupSignature,
+  backupBaseName,
   backupDatabase,
+  backupDatabaseWithProgress,
   blueGreenRestore,
   checkpointDatabase,
   cloneDatabase,
   compressFileBrotli,
   decompressFileBrotli,
   deepVerify,
+  defaultBackupDir,
   decryptFile,
   diffBackups,
   dryRunRestore,
   encryptFile,
+  lastBackupInfo,
   lastBackupSize,
   listPreMigrationSnapshots,
+  materializeBackup,
   notifyBackupFailure,
   onlineBackupDatabase,
   pruneByRetention,
@@ -28,6 +34,8 @@ import {
   signBackup,
   snapshotBeforeDestructive,
   snapshotBeforeMigration,
+  startBackupScheduler,
+  stopBackupScheduler,
   verifyBackup,
   verifyBackupSignature,
 } from '../src/db/backup.js';
@@ -413,5 +421,199 @@ describe('Backup/ops follow-ups', () => {
 
   it('notifyBackupFailure is best-effort', async () => {
     await expect(notifyBackupFailure('http://127.0.0.1:1/none', { error: 'x' })).resolves.toBeUndefined();
+  });
+});
+
+describe('backup audit regressions (D-2 to D-9)', () => {
+  it('D-2: an all-zero GFS configuration prunes nothing', () => {
+    const dir = tempDir();
+    for (let i = 0; i < 3; i += 1) {
+      fs.writeFileSync(path.join(dir, `keygate.backup-${i}.sqlite`), '');
+    }
+    expect(pruneByRetention(dir, 'keygate', 0, 0, 0, 0)).toEqual([]);
+    expect(fs.readdirSync(dir)).toHaveLength(3);
+  });
+
+  it('D-2: the scheduler keeps its new backup when monthly/yearly tiers are disabled', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+
+    vi.useFakeTimers();
+    try {
+      // 0.0001h = 360ms; daily/weekly are enabled, monthly/yearly are 0.
+      startBackupScheduler(dbPath, 0.0001, 7, 30, 7, 4, 0, 0);
+      vi.advanceTimersByTime(500);
+    } finally {
+      stopBackupScheduler();
+      vi.useRealTimers();
+    }
+
+    const backups = fs.readdirSync(defaultBackupDir(dbPath));
+    expect(backups).toHaveLength(1);
+    expect(verifyBackup(path.join(defaultBackupDir(dbPath), backups[0]!)).ok).toBe(true);
+  });
+
+  it('D-3: writers and readers derive the backup directory and basename from the db path', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'custom-name.sqlite');
+    createDatabase(dbPath);
+
+    const backup = backupDatabase(dbPath);
+    expect(path.dirname(backup)).toBe(defaultBackupDir(dbPath));
+    expect(path.basename(backup).startsWith(`${backupBaseName(dbPath)}.backup-`)).toBe(true);
+    expect(lastBackupInfo(defaultBackupDir(dbPath), backupBaseName(dbPath)).path).toBe(backup);
+    // The old reader looked at <db dir> and therefore never saw a scheduled backup.
+    expect(lastBackupInfo(path.dirname(dbPath), backupBaseName(dbPath)).path).toBeNull();
+  });
+
+  it('D-4: the container entrypoint uses the documented gate flag and never swallows a failure', () => {
+    const entrypoint = fs.readFileSync(
+      fileURLToPath(new URL('../../docker-entrypoint.sh', import.meta.url)),
+      'utf8'
+    );
+    expect(entrypoint).toContain('KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE');
+    expect(entrypoint).not.toContain('KEYGATE_BACKUP_BEFORE_MIGRATE');
+    expect(entrypoint).not.toMatch(/backup-cli\.js backup[^\n]*\|\|\s*true/);
+    expect(entrypoint).toContain('set -eu');
+  });
+
+  it('D-5: a malformed signature is invalid instead of throwing', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+
+    fs.writeFileSync(`${backup}.sig`, 'not-hex-and-too-short');
+    expect(() => verifyBackupSignature(backup, 'signing-key')).not.toThrow();
+    expect(verifyBackupSignature(backup, 'signing-key')).toBe(false);
+    expect(() => assertBackupSignature(backup, 'signing-key')).toThrow(/missing or invalid/);
+  });
+
+  it('D-5: a configured signing key requires a matching attestation', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+
+    expect(() => assertBackupSignature(backup, 'signing-key')).toThrow(/missing or invalid/);
+    signBackup(backup, 'signing-key');
+    expect(() => assertBackupSignature(backup, 'signing-key')).not.toThrow();
+
+    fs.appendFileSync(backup, 'tampered');
+    expect(() => assertBackupSignature(backup, 'signing-key')).toThrow(/missing or invalid/);
+    // Without a key the gate is opt-out, matching pre-existing deployments.
+    expect(() => assertBackupSignature(backup, '')).not.toThrow();
+  });
+
+  it('D-6: a restore stages, verifies and leaves no temp file behind', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+
+    const fresh = path.join(dir, 'restored.sqlite');
+    const result = restoreDatabase(backup, fresh);
+    expect(result.safetySnapshot).toBeNull();
+    expect(verifyBackup(fresh).ok).toBe(true);
+    const leftovers = fs.readdirSync(dir).filter((name) => name.includes('.restore-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('D-6: an unusable source never touches the current database', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const before = fs.readFileSync(dbPath);
+    const broken = path.join(dir, 'broken.sqlite');
+    fs.writeFileSync(broken, 'not sqlite');
+
+    expect(() => restoreDatabase(broken, dbPath)).toThrow();
+    expect(fs.readFileSync(dbPath).equals(before)).toBe(true);
+  });
+
+  it('D-7: progress backups create the directory, verify the result and refuse overwrite', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const dest = path.join(dir, 'nested', 'backups', 'manual.sqlite');
+
+    await backupDatabaseWithProgress(dbPath, dest);
+    expect(verifyBackup(dest).ok).toBe(true);
+    await expect(backupDatabaseWithProgress(dbPath, dest)).rejects.toThrow(/Refusing to overwrite/);
+  });
+
+  it('D-8: brotli+encrypt archives round-trip through the materializer', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+
+    const packed = `${backup}.br`;
+    compressFileBrotli(backup, packed);
+    const encrypted = `${packed}.enc`;
+    encryptFile(packed, encrypted, 'materialize-passphrase');
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-materialize-'));
+    try {
+      const restored = materializeBackup(encrypted, workDir, {
+        decrypt: true,
+        decompress: true,
+        passphrase: 'materialize-passphrase',
+      });
+      expect(verifyBackup(restored).ok).toBe(true);
+      expect(providerIds(restored)).toEqual(['p1']);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(restored).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('D-9: anonymized exports scrub chat history and provider specs', () => {
+    const dir = tempDir();
+    const src = path.join(dir, 'keygate.sqlite');
+    createDatabase(src);
+    const db = new Database(src);
+    db.prepare(
+      'UPDATE providers SET description = ?, spec_yaml = ? WHERE id = ?'
+    ).run(
+      'internal notes',
+      'base_url: http://10.0.0.5:8080\nstatic_headers:\n  x-api-key: super-secret\n',
+      'p1'
+    );
+    db.prepare(
+      `INSERT INTO chat_history (id, trace_id, pool_name, provider_id, key_id, model, role, content)
+       VALUES ('c1', 't1', 'pool', 'p1', 'k1', 'm', 'user', 'my private prompt')`
+    ).run();
+    db.prepare(
+      `INSERT INTO admin_audit (id, actor, method, path, status_code) VALUES ('a1', 'owner', 'POST', '/api/keys', 200)`
+    ).run();
+    db.close();
+
+    const out = path.join(dir, 'export.sqlite');
+    anonymizeBackup(src, out);
+    // Deleted content must not survive in a WAL sidecar of the export.
+    expect(fs.existsSync(`${out}-wal`)).toBe(false);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(out).mode & 0o777).toBe(0o600);
+    }
+
+    const anon = new Database(out, { readonly: true });
+    try {
+      expect((anon.prepare('SELECT COUNT(*) AS c FROM chat_history').get() as { c: number }).c).toBe(0);
+      expect((anon.prepare('SELECT COUNT(*) AS c FROM admin_audit').get() as { c: number }).c).toBe(0);
+      const provider = anon.prepare('SELECT description, spec_yaml FROM providers WHERE id = ?').get('p1') as {
+        description: string | null;
+        spec_yaml: string;
+      };
+      expect(provider.description).toBeNull();
+      expect(provider.spec_yaml).toContain('redacted.invalid');
+      expect(provider.spec_yaml).not.toContain('10.0.0.5');
+      expect(provider.spec_yaml).not.toContain('super-secret');
+    } finally {
+      anon.close();
+    }
   });
 });

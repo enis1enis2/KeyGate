@@ -1,9 +1,8 @@
-import path from 'path';
 import type { FastifyPluginAsync } from 'fastify';
 import client from 'prom-client';
 import { RequestLogRepo, ApiKeyRepo, ProviderRepo } from '../db/index.js';
 import { CONFIG } from '../config.js';
-import { lastBackupInfo, lastBackupSize } from '../db/backup.js';
+import { backupBaseName, defaultBackupDir, lastBackupInfo, lastBackupSize } from '../db/backup.js';
 import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
 import {
   registry,
@@ -68,9 +67,9 @@ export const metricsRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     // Backup freshness gauge.
-    const backupAge = lastBackupInfo(path.dirname(CONFIG.dbPath)).ageMs;
+    const backupAge = lastBackupInfo(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath)).ageMs;
     backupAgeGauge.set(backupAge === null ? -1 : Math.floor(backupAge / 1000));
-    const bSize = lastBackupSize(path.dirname(CONFIG.dbPath));
+    const bSize = lastBackupSize(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath));
     backupSizeGauge.set(bSize === null ? -1 : bSize);
 
     const metricsStr = await registry.metrics();

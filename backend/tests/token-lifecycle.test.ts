@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { CONFIG } from '../src/config.js';
 import { buildServer } from '../src/server.js';
-import { AdminTokenRepo, GatewayKeyRepo } from '../src/db/index.js';
+import { AdminAuditRepo, AdminTokenRepo, GatewayKeyRepo } from '../src/db/index.js';
+import { hashToken } from '../src/crypto.js';
 
 const ADMIN = CONFIG.adminToken;
 const adminHeaders = { authorization: `Bearer ${ADMIN}` };
@@ -13,6 +14,16 @@ describe('token lifecycle enabled', () => {
   beforeAll(async () => {
     CONFIG.tokenLifecycle.enabled = true;
     CONFIG.tokenLifecycle.defaultTtlDays = 30;
+    // Simulate a row seeded by an older build, which gave env identities a TTL. The first
+    // authenticated request seeds markers and must clear this deadline (D-11).
+    AdminTokenRepo.create({
+      id: 'legacy-env-owner',
+      actor: 'owner',
+      token_hash: hashToken(ADMIN),
+      token_prefix: ADMIN.slice(0, 8),
+      token_suffix: ADMIN.slice(-4),
+      expires_at: Date.now() + 7 * 86_400_000,
+    });
     app = await buildServer();
     await app.ready();
   });
@@ -33,8 +44,19 @@ describe('token lifecycle enabled', () => {
     }>;
     const owner = rows.find((row) => row.actor === 'owner');
     expect(owner?.is_active).toBe(true);
-    expect(owner?.expires_at).toBeGreaterThan(Date.now());
+    // Env identities are recovery credentials and never expire; only minted tokens get a TTL.
+    expect(owner?.expires_at).toBeNull();
     expect(owner?.token_hash).toBeUndefined();
+  });
+
+  it('refuses to create a second live token for an existing actor', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin-tokens',
+      headers: { ...adminHeaders, 'content-type': 'application/json' },
+      payload: { actor: 'owner' },
+    });
+    expect(res.statusCode).toBe(409);
   });
 
   it('creates, uses, rotates, expires and revokes an admin token', async () => {
@@ -52,15 +74,30 @@ describe('token lifecycle enabled', () => {
     const asCi = { authorization: `Bearer ${createdBody.token}` };
     expect((await app.inject({ method: 'GET', url: '/api/audit', headers: asCi })).statusCode).toBe(200);
 
-    const rotated = await app.inject({
+    // Another actor's credential may not be rotated by default: that would break attribution.
+    const crossActor = await app.inject({
       method: 'POST',
       url: `/api/admin-tokens/${createdBody.id}/rotate`,
       headers: { ...adminHeaders, 'content-type': 'application/json' },
       payload: {},
     });
+    expect(crossActor.statusCode).toBe(403);
+
+    const rotated = await app.inject({
+      method: 'POST',
+      url: '/api/admin-tokens/self/rotate',
+      headers: { ...asCi, 'content-type': 'application/json' },
+      payload: {},
+    });
     expect(rotated.statusCode).toBe(200);
     const rotatedBody = rotated.json() as { token: string };
     expect(rotatedBody.token).not.toBe(createdBody.token);
+
+    // The audit row names the credential, not just the actor that owns it.
+    const auditRow = AdminAuditRepo.getRecent(200).find(
+      (entry) => entry.path === '/api/admin-tokens/self/rotate' && entry.actor === 'ci'
+    );
+    expect(auditRow?.admin_token_id).toBe(createdBody.id);
 
     expect((await app.inject({ method: 'GET', url: '/api/audit', headers: asCi })).statusCode).toBe(401);
     const asRotated = { authorization: `Bearer ${rotatedBody.token}` };

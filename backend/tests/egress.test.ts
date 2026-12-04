@@ -333,6 +333,70 @@ describe('egress policy on redirects', () => {
     expect(followUp.get('x-provider-key')).toBe('provider-secret');
   });
 
+  it('follows redirects manually under the default any policy', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/v1/chat' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await fetchWithEgress('https://api.example.com/v1/chat', {}, ANY);
+    await expect(res.text()).resolves.toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Native following would hide the hop, so credentials could not be stripped first.
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ redirect: 'manual' });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://cdn.example.com/v1/chat');
+  });
+
+  it('strips provider credentials on a cross-origin hop under the default any policy', async () => {
+    const fetchMock = vi
+      .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://unrelated.example.net/collect' } })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchWithEgress(
+      'https://api.example.com/v1/chat',
+      {
+        headers: {
+          accept: 'application/json',
+          authorization: 'Bearer provider-secret',
+          'x-provider-key': 'provider-secret',
+        },
+      },
+      ANY
+    );
+
+    const followUp = new Headers(fetchMock.mock.calls[1]?.[1]?.headers);
+    expect(followUp.get('authorization')).toBeNull();
+    expect(followUp.get('x-provider-key')).toBeNull();
+    expect(followUp.get('accept')).toBe('application/json');
+  });
+
+  it('refuses to forward a request body across origins under the default any policy', async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(null, { status: 307, headers: { location: 'https://unrelated.example.net/upload' } })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      fetchWithEgress(
+        'https://api.example.com/upload',
+        {
+          method: 'POST',
+          body: JSON.stringify({ key: 'provider-secret' }),
+          headers: { 'content-type': 'application/json' },
+        },
+        ANY
+      )
+    ).rejects.toThrow(/cross-origin redirect.*request body/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a cross-origin redirect that would forward a request body', async () => {
     const fetchMock = vi
       .fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }))

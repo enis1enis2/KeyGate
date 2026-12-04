@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import path from 'path';
+import os from 'os';
 import fs from 'fs';
 import { execFileSync } from 'child_process';
 import {
@@ -12,13 +13,12 @@ import {
   deepVerify,
   checkKeys,
   checkpointDatabase,
-  decompressFile,
-  decompressFileBrotli,
-  decryptFile,
   restoreDiff,
   rollbackDatabase,
   signBackup,
   verifyBackupSignature,
+  assertBackupSignature,
+  materializeBackup,
   applyProfileMinimal,
   anonymizeBackup,
   diffBackups,
@@ -30,9 +30,24 @@ import {
   appendBackupJournal,
   lastBackupInfo,
   snapshotPath,
+  defaultBackupDir,
+  backupBaseName,
 } from './db/backup.js';
 
 const dbPath = process.env.KEYGATE_DB_PATH || path.resolve(process.cwd(), 'data', 'keygate.sqlite');
+const backupDir = defaultBackupDir(dbPath);
+const baseName = backupBaseName(dbPath);
+// Opt-in authenticity gate: when a signing key is configured, restores and verifies require a
+// matching `.sig`. Without a key the old behavior (metadata-only verification) is unchanged.
+const signingKey = process.env.KEYGATE_BACKUP_SIGNING_KEY || '';
+
+// Plaintext intermediates from --decrypt/--decompress live only for the duration of the process.
+const tempDirs: string[] = [];
+process.on('exit', () => {
+  for (const dir of tempDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  }
+});
 
 function usage(): never {
   console.error(`Usage:
@@ -62,42 +77,40 @@ function optionValue(args: string[], name: string): string | undefined {
 function hasFlag(args: string[], name: string): boolean { return args.includes(name); }
 
 function materialize(file: string, opts: { decrypt?: boolean; decompress?: boolean }): string {
-  let current = file;
-  if (opts.decrypt) {
-    const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
-    if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt'); process.exit(2); }
-    const out = `${file}.dec`;
-    decryptFile(current, out, pass);
-    current = out;
+  if (!opts.decrypt && !opts.decompress) return file;
+
+  const passphrase = process.env.KEYGATE_BACKUP_PASSPHRASE;
+  if (opts.decrypt && !passphrase) {
+    console.error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt');
+    process.exit(2);
   }
-  if (opts.decompress) {
-    let out: string;
-    if (current.endsWith('.gz')) { out = current.slice(0, -3); decompressFile(current, out); }
-    else if (current.endsWith('.br')) { out = current.slice(0, -3); decompressFileBrotli(current, out); }
-    else { out = `${current}.dec`; decompressFile(current, out); }
-    current = out;
-  }
-  return current;
+  // DECISION: plaintext intermediates go into a private mkdtemp directory, never next to the
+  // archive with a predictable `<file>.dec` name. The directory is removed on process exit.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-backup-'));
+  tempDirs.push(tmpDir);
+  return materializeBackup(file, tmpDir, { ...opts, passphrase });
 }
 
 const [command, ...rest] = process.argv.slice(2);
 
 try {
   if (command === 'backup') {
-    if (isServiceRunning(dbPath)) { console.error('Refusing to back up: service appears to be running.'); process.exit(2); }
+    // Online-safe by design: VACUUM INTO / the SQLite backup API takes a consistent read
+    // snapshot, so backups may run while the gateway is serving. Restore and rollback still
+    // refuse, because they replace the file underneath the running process.
     const outDir = optionValue(rest, '--out');
     const profile = optionValue(rest, '--profile') || 'full';
     const compress = hasFlag(rest, '--compress');
     const encrypt = hasFlag(rest, '--encrypt');
     const progress = hasFlag(rest, '--progress');
     const uploadCmd = optionValue(rest, '--upload-cmd');
-    const dir = outDir ?? path.join(path.dirname(dbPath), 'backups');
+    const dir = outDir ?? backupDir;
     let file: string;
     if (progress) {
       const dest = path.join(dir, path.basename(snapshotPath(dbPath, 'backup')));
-      file = backupDatabaseWithProgress(dbPath, dest);
+      file = await backupDatabaseWithProgress(dbPath, dest);
     } else {
-      file = backupDatabase(dbPath, outDir);
+      file = backupDatabase(dbPath, dir);
     }
     if (profile === 'minimal') applyProfileMinimal(file);
     let finalFile = file;
@@ -118,12 +131,19 @@ try {
       execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
     }
     appendBackupJournal(dbPath, { action: 'backup', file: finalFile, profile, compress, encrypt });
-    console.log(`Backup written and verified: ${finalFile}`);
+    console.log(
+      finalFile === file
+        ? `Backup written and verified: ${finalFile}`
+        : `Backup written: ${finalFile} (snapshot verified before packaging)`
+    );
   } else if (command === 'verify') {
     const rawFile = rest[0];
     if (!rawFile) usage();
     const decrypt = hasFlag(rest, '--decrypt');
     const decompress = hasFlag(rest, '--decompress');
+    // The `.sig` attests to the archive exactly as stored (possibly compressed/encrypted), so it
+    // must be checked before any intermediate is produced.
+    assertBackupSignature(rawFile, signingKey);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     const deep = hasFlag(rest, '--deep');
     const checkKeysFlag = hasFlag(rest, '--check-keys');
@@ -157,6 +177,7 @@ try {
     if (!rawFile) usage();
     const decrypt = hasFlag(rest, '--decrypt');
     const decompress = hasFlag(rest, '--decompress');
+    assertBackupSignature(rawFile, signingKey);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     if (hasFlag(rest, '--dry-run')) {
       const info = dryRunRestore(file, dbPath);
@@ -178,13 +199,13 @@ try {
     console.log(`Rolled back to ${result.restoredFrom}`);
     if (result.safetySnapshot) console.log(`Previous database saved as ${result.safetySnapshot}`);
   } else if (command === 'list') {
-    const dir = rest[0] || path.join(path.dirname(dbPath), 'backups');
-    const files = listBackups(dir);
+    const dir = rest[0] || backupDir;
+    const files = listBackups(dir, baseName);
     for (const f of files) console.log(f);
-    const info = lastBackupInfo(dir);
+    const info = lastBackupInfo(dir, baseName);
     console.log(`Last backup: ${info.path ?? 'none'} (age ${info.ageMs === null ? 'n/a' : Math.round(info.ageMs / 1000) + 's'})`);
   } else if (command === 'prune') {
-    const dir = rest[0] || path.join(path.dirname(dbPath), 'backups');
+    const dir = rest[0] || backupDir;
     const keep = parseInt(optionValue(rest, '--keep') || '7', 10);
     const days = parseInt(optionValue(rest, '--days') || '30', 10);
     const retention = optionValue(rest, '--retention');
@@ -192,9 +213,9 @@ try {
     if (retention) {
       const daily = parseInt((retention.match(/daily=(\d+)/) || [])[1] || '7', 10);
       const weekly = parseInt((retention.match(/weekly=(\d+)/) || [])[1] || '4', 10);
-      removed = pruneByRetention(dir, 'keygate', daily, weekly);
+      removed = pruneByRetention(dir, baseName, daily, weekly);
     } else {
-      removed = pruneBackups(dir, 'keygate', keep, days);
+      removed = pruneBackups(dir, baseName, keep, days);
     }
     console.log(`Pruned ${removed.length} files`);
     for (const r of removed) console.log(`  ${r}`);

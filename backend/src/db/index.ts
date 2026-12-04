@@ -5,7 +5,7 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { CURRENT_KEY_VERSION } from '../crypto.js';
 import { SCHEMA_SQL } from './schema.js';
-import { lastBackupInfo, snapshotBeforeMigration } from './backup.js';
+import { backupBaseName, defaultBackupDir, lastBackupInfo, snapshotBeforeMigration } from './backup.js';
 import { CURRENT_SCHEMA_VERSION, runMigrations } from './migrations.js';
 import type { 
   ApiKeyRecord, 
@@ -55,7 +55,7 @@ export function getDb(): Database.Database {
   dbInstance.pragma('busy_timeout = 5000');
   const schemaVersion = dbInstance.pragma('user_version', { simple: true }) as number;
   if (existed && schemaVersion < CURRENT_SCHEMA_VERSION && CONFIG.backup.requiredBeforeMigrate) {
-    const info = lastBackupInfo(path.dirname(CONFIG.dbPath));
+    const info = lastBackupInfo(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath));
     const maxAgeMs = CONFIG.backup.requiredWithinHours * 60 * 60 * 1000;
     if (info.ageMs === null || info.ageMs > maxAgeMs) {
       dbInstance.close();
@@ -865,6 +865,7 @@ export const ChatHistoryRepo = {
 export const AdminAuditRepo = {
   record(entry: {
     actor: string;
+    adminTokenId?: string;
     method: string;
     path: string;
     statusCode: number;
@@ -872,11 +873,12 @@ export const AdminAuditRepo = {
   }): void {
     const db = getDb();
     db.prepare(`
-      INSERT INTO admin_audit (id, actor, method, path, status_code, client_ip, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO admin_audit (id, actor, admin_token_id, method, path, status_code, client_ip, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       crypto.randomUUID(),
       entry.actor,
+      entry.adminTokenId ?? null,
       entry.method,
       entry.path,
       entry.statusCode,

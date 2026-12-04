@@ -134,7 +134,8 @@ The full list, with comments, is in [`.env.example`](.env.example). The settings
 | `KEYGATE_ADMIN_TOKEN` | *required in production* | Bearer token for `/api/*` and `/metrics` (recorded in the audit trail as `owner`) |
 | `KEYGATE_ADMIN_TOKENS` | — | Optional named admin tokens (`name:token`, comma-separated) so the audit trail can name the actor |
 | `KEYGATE_TOKEN_LIFECYCLE_ENABLED` | `false` | Opt-in admin/gateway token rotation, expiry and revocation; admin identities become database-backed |
-| `KEYGATE_TOKEN_TTL_DAYS` | `30` | Default lifetime for newly issued or rotated tokens when the lifecycle feature is enabled (`0` = no default expiry) |
+| `KEYGATE_TOKEN_TTL_DAYS` | `30` | Default lifetime for newly issued or rotated tokens when the lifecycle feature is enabled (`0` = no default expiry); env identities never expire |
+| `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN` | `false` | Break-glass: allow rotating/revoking another actor's admin token (logged with both token ids) |
 | `KEYGATE_REQUIRE_AUTH` | `true` | Gateway bearer checks on `/v1/*` (cannot be disabled in production) |
 | `KEYGATE_DB_PATH` | `./data/keygate.sqlite` | SQLite database location |
 | `TRUST_PROXY` | `false` | `true` or comma-separated proxy addresses/CIDRs, for correct client IPs behind a proxy |
@@ -169,7 +170,10 @@ answer.
 
 - Admin env identities are copied into SQLite on first use and can be listed, rotated, expired and
   revoked through `/api/admin-tokens`. Rotation returns a new `kg-admin_…` token once and stops the
-  old token immediately.
+  old token immediately. Env identities are recovery credentials, so they never expire; the TTL
+  applies to minted and rotated tokens.
+- Rotation is self-only by default. Set `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true` for break-glass
+  cross-actor rotation; the audit trail records the authenticating admin token id either way.
 - Gateway keys gain `POST /api/gateway-keys/:id/rotate` and `POST /api/gateway-keys/:id/expiry`.
   New keys and rotations default to `KEYGATE_TOKEN_TTL_DAYS`; `expires_in_days: 0` means never.
 - When the flag is off, admin auth remains env-only and the lifecycle endpoints answer `403`.
@@ -311,7 +315,9 @@ backups and prunes old ones. `lastBackupPath` and `lastBackupAgeSeconds` are exp
 
 ### Concurrency safety
 
-`backup` and `restore` refuse to run while the service appears to be running. Detection combines
+`backup` is safe while the gateway is running: it uses SQLite's online backup API (`VACUUM INTO`
+for the default path), which produces a transactionally consistent file without stopping writers.
+`restore` and `rollback` refuse to run while the service appears to be running. Detection combines
 a lock file (`<dbPath>.lock`, written on boot and removed on graceful shutdown) with a
 best-effort `busy_timeout` probe that tries to acquire a write lock (`BEGIN IMMEDIATE`)
 within ~100ms.
@@ -319,7 +325,7 @@ within ~100ms.
 **Limitation:** this is not a reliable mutex. A stale lock file (crash, `kill -9`, container
 restart without graceful shutdown) can report a running service even when none is alive; the
 probe only detects an active writer, so an idle gateway is not detected, and any other tool
-holding a write lock is reported as "running". Treat `true` as "do not touch" and `false` as
+holding a write lock is reported as "running". Treat `true` as "do not restore" and `false` as
 "probably safe"; never rely on it for data correctness.
 
 ### Environment cloning
