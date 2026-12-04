@@ -1,0 +1,9 @@
+# Sensitive paths: a second look before merge.
+/backend/src/db/backup.ts @enis1enis2
+/backend/src/db/manifest.ts @enis1enis2
+/backend/src/db/restore-drill.ts @enis1enis2
+/backend/src/auth.ts @enis1enis2
+/backend/src/crypto.ts @enis1enis2
+/docker-entrypoint.sh @enis1enis2
+/.github/workflows/ @enis1enis2
+/.github/CODEOWNERS @enis1enis2
