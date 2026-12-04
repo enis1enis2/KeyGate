@@ -1,3 +1,4 @@
+import path from 'path';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONFIG } from '../config.js';
 import { getDb, ApiKeyRepo } from '../db/index.js';
@@ -27,7 +28,8 @@ export const healthRoutes: FastifyPluginAsync = async (fastify) => {
       uptimeSeconds: Math.floor(process.uptime()),
       database: dbStatus,
       activeKeys,
-      lastBackupPath: backup.path,
+      // The probe is unauthenticated: expose only the file name, never the host's absolute path.
+      lastBackupPath: backup.path ? path.basename(backup.path) : null,
       lastBackupAgeSeconds: backup.ageMs === null ? null : Math.floor(backup.ageMs / 1000),
       lastBackupSizeBytes: lastBackupSize(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath)),
       timestamp: new Date().toISOString(),

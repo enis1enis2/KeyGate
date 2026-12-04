@@ -310,7 +310,7 @@ risky upgrades.
 
 Set `KEYGATE_BACKUP_INTERVAL_HOURS=24` (and optionally `KEYGATE_BACKUP_RETENTION_COUNT`,
 `KEYGATE_BACKUP_RETENTION_DAYS`) to enable the in-process scheduler, which writes timestamped
-backups and prunes old ones. `lastBackupPath` and `lastBackupAgeSeconds` are exposed on
+backups and prunes old ones. `lastBackupPath` (file name only) and `lastBackupAgeSeconds` are exposed on
 `/healthz`. A systemd/cron timer calling `npm run backup` is equally supported.
 
 ### Concurrency safety

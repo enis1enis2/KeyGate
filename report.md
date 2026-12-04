@@ -1681,3 +1681,18 @@ without a key keep metadata-only verification). Anonymized exports keep operatio
 model aliases and pricing. Admin tokens are still root-equivalent; D-10 restores attribution, not
 role separation. No live Docker-startup, cloud-provider redirect or Home Assistant instance test was
 run in this pass.
+
+### 13.8 Follow-up audit — 4 December 2026
+
+A further read-only audit of `main@ea77993` and the GitHub project found two issues; both are fixed
+and covered by regression tests. Backend suite is now **250 tests / 24 files**.
+
+| ID | Severity | Finding | Fix |
+|---|---|---|---|
+| A-1 | Low | `/healthz` is unauthenticated and returned the absolute `lastBackupPath`, exposing the host's filesystem layout — inconsistent with the same route's own comment about not leaking paths. | `lastBackupPath` now returns the file name only (`path.basename`); README documents this. |
+| A-2 | Medium | The GFS weekly key in `pruneByRetention` was computed from `getUTCDate()`, so it changed every day and `keepWeekly` behaved like `keepNDays`; older weekly backups could be deleted. | New exported `isoWeekKey()` (ISO-8601, Monday-based, Thursday week-year) is used for the weekly slot. Unit test asserts Fri/Sat/Sun share a key, Monday starts the next, and 2025-12-29 is `2026-W01`. |
+
+**GitHub state:** `main@ea77993`, 0 open PRs, 0 Dependabot/code-scanning/secret-scanning alerts,
+CI/CodeQL/Release green, required checks strict. Open issues #60–#66 are backup/ops enhancements.
+**Residual gap:** `Playwright (image)` and the Docker Compose smoke job run in CI but are not among
+the six required status checks, so an e2e/compose regression cannot block a merge.
