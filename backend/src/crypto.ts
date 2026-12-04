@@ -66,6 +66,19 @@ export function decryptSecretWithCurrentKey(
   return decryptWithKey(CONFIG.masterKey, encryptedHex, ivHex, tagHex);
 }
 
+/**
+ * Stable, non-secret identifier for a master key. Backups record it so a restore can tell
+ * whether the configured key (current or previous) is the one that encrypted the rows.
+ */
+export function keyFingerprint(key: Buffer = CONFIG.masterKey): string {
+  return `sha256:${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
+}
+
+/** Fingerprints accepted for a restore: the current key plus every rotation key still configured. */
+export function knownKeyFingerprints(): string[] {
+  return [CONFIG.masterKey, ...CONFIG.previousMasterKeys].map((key) => keyFingerprint(key));
+}
+
 // DECISION: Mask sensitive upstream keys so only prefixes and suffixes are ever sent to UI or logged.
 export function maskKey(key: string): { prefix: string; suffix: string; masked: string } {
   const trimmed = key.trim();

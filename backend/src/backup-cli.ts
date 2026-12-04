@@ -33,6 +33,7 @@ import {
   defaultBackupDir,
   backupBaseName,
 } from './db/backup.js';
+import { verifyBackupManifest } from './db/manifest.js';
 
 const dbPath = process.env.KEYGATE_DB_PATH || path.resolve(process.cwd(), 'data', 'keygate.sqlite');
 const backupDir = defaultBackupDir(dbPath);
@@ -52,9 +53,9 @@ process.on('exit', () => {
 function usage(): never {
   console.error(`Usage:
   node dist/backup-cli.js backup [--out DIR] [--profile minimal|full] [--compress] [--encrypt] [--progress] [--upload-cmd CMD]
-  node dist/backup-cli.js verify <file> [--deep] [--check-keys] [--decrypt] [--decompress]
-  node dist/backup-cli.js restore <file> [--dry-run] [--blue-green] [--decrypt] [--decompress]
-  node dist/backup-cli.js rollback
+  node dist/backup-cli.js verify <file> [--deep] [--check-keys] [--decrypt] [--decompress] [--require-manifest]
+  node dist/backup-cli.js restore <file> [--dry-run] [--blue-green] [--decrypt] [--decompress] [--ignore-manifest]
+  node dist/backup-cli.js rollback [--ignore-manifest]
   node dist/backup-cli.js list [dir]
   node dist/backup-cli.js prune [dir] [--keep N] [--days D] [--retention daily=N weekly=M]
   node dist/backup-cli.js diff <a> <b>
@@ -88,7 +89,15 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   // archive with a predictable `<file>.dec` name. The directory is removed on process exit.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-backup-'));
   tempDirs.push(tmpDir);
-  return materializeBackup(file, tmpDir, { ...opts, passphrase });
+  const out = materializeBackup(file, tmpDir, { ...opts, passphrase });
+  // The sidecar describes the uncompressed snapshot; carry it across so the restore gate works.
+  const archiveStem = file.endsWith('.enc') ? file.slice(0, -4) : file;
+  const original = archiveStem.endsWith('.br') || archiveStem.endsWith('.gz')
+    ? archiveStem.slice(0, -3)
+    : archiveStem;
+  const sidecar = `${original}.manifest.json`;
+  if (fs.existsSync(sidecar)) fs.copyFileSync(sidecar, `${out}.manifest.json`);
+  return out;
 }
 
 const [command, ...rest] = process.argv.slice(2);
@@ -145,6 +154,17 @@ try {
     // must be checked before any intermediate is produced.
     assertBackupSignature(rawFile, signingKey);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
+    const manifest = verifyBackupManifest(file, { requireManifest: hasFlag(rest, '--require-manifest') });
+    if (!manifest.ok) {
+      console.error(`Invalid backup manifest: ${manifest.issues.join('; ')}`);
+      process.exit(1);
+    }
+    if (manifest.manifest) {
+      const m = manifest.manifest;
+      console.log(`Manifest OK: schema=${m.schemaVersion} app=${m.appVersion} keys=${m.keyFingerprint} sha256=${m.sha256.slice(0, 12)}...`);
+    } else {
+      console.log('No manifest (legacy backup): checksum and compatibility checks skipped.');
+    }
     const deep = hasFlag(rest, '--deep');
     const checkKeysFlag = hasFlag(rest, '--check-keys');
     if (deep) {
@@ -177,16 +197,19 @@ try {
     if (!rawFile) usage();
     const decrypt = hasFlag(rest, '--decrypt');
     const decompress = hasFlag(rest, '--decompress');
+    const ignoreManifest = hasFlag(rest, '--ignore-manifest');
     assertBackupSignature(rawFile, signingKey);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     if (hasFlag(rest, '--dry-run')) {
       const info = dryRunRestore(file, dbPath);
       console.log(JSON.stringify(info, null, 2));
-      if (!info.verification.ok) process.exit(1);
+      if (!info.verification.ok || !info.manifest.ok) process.exit(1);
     } else {
       if (isServiceRunning(dbPath)) { console.error('Refusing to restore: service appears to be running.'); process.exit(2); }
       const blueGreen = hasFlag(rest, '--blue-green');
-      const result = blueGreen ? blueGreenRestore(file, dbPath) : restoreDatabase(file, dbPath);
+      const result = blueGreen
+        ? blueGreenRestore(file, dbPath, { allowManifestMismatch: ignoreManifest })
+        : restoreDatabase(file, dbPath, { allowManifestMismatch: ignoreManifest });
       appendBackupJournal(dbPath, { action: 'restore', file, safetySnapshot: result.safetySnapshot, blueGreen });
       console.log(`Restored ${result.restoredFrom} -> ${dbPath}`);
       if (result.safetySnapshot) console.log(`Previous database saved as ${result.safetySnapshot}`);
@@ -194,7 +217,7 @@ try {
     }
   } else if (command === 'rollback') {
     if (isServiceRunning(dbPath)) { console.error('Refusing to roll back: service appears to be running.'); process.exit(2); }
-    const result = rollbackDatabase(dbPath);
+    const result = rollbackDatabase(dbPath, { allowManifestMismatch: hasFlag(rest, '--ignore-manifest') });
     appendBackupJournal(dbPath, { action: 'rollback', from: result.restoredFrom, safetySnapshot: result.safetySnapshot });
     console.log(`Rolled back to ${result.restoredFrom}`);
     if (result.safetySnapshot) console.log(`Previous database saved as ${result.safetySnapshot}`);

@@ -285,6 +285,7 @@ node dist/backup-cli.js check-keys
 - Alerting: set `KEYGATE_BACKUP_ALERT_WEBHOOK` to POST a JSON payload on scheduled-backup failure.
 - GFS retention: `KEYGATE_BACKUP_GFS_DAILY/WEEKLY/MONTHLY/YEARLY` drive the scheduled prune.
 - Capacity metric: `keygate_last_backup_size_bytes` on `/metrics`, `lastBackupSizeBytes` on `/healthz`.
+- Sidecar manifest: every snapshot writes `<file>.manifest.json` with its SHA-256, schema/app version, row counts and master-key fingerprint. `verify` and `restore` fail on checksum mismatch, a newer schema, or a different key; override with `--ignore-manifest`.
 
 ### Master-key escrow
 

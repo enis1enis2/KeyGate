@@ -460,9 +460,11 @@ describe('backup audit regressions (D-2 to D-9)', () => {
       vi.useRealTimers();
     }
 
-    const backups = fs.readdirSync(defaultBackupDir(dbPath));
+    const backups = fs.readdirSync(defaultBackupDir(dbPath)).filter((n) => n.endsWith('.sqlite'));
     expect(backups).toHaveLength(1);
-    expect(verifyBackup(path.join(defaultBackupDir(dbPath), backups[0]!)).ok).toBe(true);
+    const backupPath = path.join(defaultBackupDir(dbPath), backups[0]!);
+    expect(verifyBackup(backupPath).ok).toBe(true);
+    expect(fs.existsSync(`${backupPath}.manifest.json`)).toBe(true);
   });
 
   it('D-3: writers and readers derive the backup directory and basename from the db path', () => {
