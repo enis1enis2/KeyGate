@@ -55,6 +55,24 @@ export function decryptSecret(encryptedHex: string, ivHex: string, tagHex: strin
     : new Error('Unable to decrypt secret with the configured master keys.');
 }
 
+/** Decrypts with one specific master key, without trying the rotation candidates. */
+export function decryptSecretWithKey(
+  key: Buffer,
+  encryptedHex: string,
+  ivHex: string,
+  tagHex: string
+): string {
+  return decryptWithKey(key, encryptedHex, ivHex, tagHex);
+}
+
+/** The current key followed by every configured previous key, with stable fingerprints. */
+export function masterKeyCandidates(): Array<{ key: Buffer; fingerprint: string }> {
+  return [CONFIG.masterKey, ...CONFIG.previousMasterKeys].map((key) => ({
+    key,
+    fingerprint: keyFingerprint(key),
+  }));
+}
+
 // Re-encryption needs to know whether a row is already on the current key. `key_version` alone
 // is not enough: it is a format generation, so a second rotation would otherwise skip rows that
 // are still encrypted with the previous key and leave them unreadable once that key is removed.

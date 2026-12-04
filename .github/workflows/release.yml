@@ -155,6 +155,8 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/keygate:${{ steps.version.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/keygate:latest
+          build-args: |
+            KEYGATE_BUILD_VERSION=${{ steps.version.outputs.tag }}
           provenance: true
           sbom: true
 

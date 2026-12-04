@@ -41,6 +41,10 @@ ENV PORT=3000
 ENV HOST=0.0.0.0
 ENV KEYGATE_DB_PATH=/app/data/keygate.sqlite
 
+# Release tag or commit SHA supplied by CI; the backup manifest records it.
+ARG KEYGATE_BUILD_VERSION=
+ENV KEYGATE_BUILD_VERSION=${KEYGATE_BUILD_VERSION}
+
 # Copy only runtime artifacts; tests, sources and the build toolchain stay in the builder stages.
 COPY --from=backend-deps /app/backend/node_modules ./node_modules
 COPY --from=backend-deps /app/backend/package*.json ./

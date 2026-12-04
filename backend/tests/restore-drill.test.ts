@@ -8,6 +8,7 @@ import { SCHEMA_SQL } from '../src/db/schema.js';
 import { CURRENT_SCHEMA_VERSION } from '../src/db/migrations.js';
 import { backupDatabase } from '../src/db/backup.js';
 import { encryptSecret } from '../src/crypto.js';
+import { manifestPath } from '../src/db/manifest.js';
 import {
   runRestoreDrill,
   startRestoreDrillScheduler,
@@ -198,7 +199,10 @@ describe('restore drill', () => {
     const dbPath = path.join(dir, 'keygate.sqlite');
     createDatabase(dbPath, 'bad');
     const backupDir = path.join(dir, 'backups');
-    backupDatabase(dbPath, backupDir);
+    const backup = backupDatabase(dbPath, backupDir);
+    // A legacy snapshot has no sidecar, so the drill reaches its own key check instead of being
+    // stopped earlier by the manifest's unknown-key fingerprint.
+    fs.rmSync(manifestPath(backup));
 
     let booted = false;
     const result = await runRestoreDrill({
