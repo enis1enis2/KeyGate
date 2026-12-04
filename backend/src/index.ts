@@ -62,7 +62,7 @@ async function main() {
     console.log(`\n[KeyGate] Received ${signal}. Gracefully shutting down...`);
     clearInterval(retentionTimer);
     stopBackupScheduler();
-    stopRestoreDrillScheduler();
+    await stopRestoreDrillScheduler();
     try {
       await server.close();
       closeDb();
