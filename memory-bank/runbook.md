@@ -18,7 +18,7 @@ failure is infrastructure (runner image, registry outage).
 ## A Dependabot alert appears
 
 ```powershell
-gh api "repos/enis1enis2/KeyGate/dependabot/alerts?state=open" `
+gh api "repos/KeyGateOrg/KeyGate/dependabot/alerts?state=open" `
   --jq '[.[] | {n: .number, sev: .security_advisory.severity, pkg: .dependency.package.name, fixed: .security_vulnerability.first_patched_version.identifier}]'
 ```
 
@@ -32,7 +32,7 @@ gh api "repos/enis1enis2/KeyGate/dependabot/alerts?state=open" `
 
 ## A code-scanning alert appears
 
-1. `gh api "repos/enis1enis2/KeyGate/code-scanning/alerts?state=open"` — note
+1. `gh api "repos/KeyGateOrg/KeyGate/code-scanning/alerts?state=open"` — note
    rule id, path, line and severity.
 2. Open the alert in Security → Code scanning for the data-flow trace.
 3. Fix the source, or dismiss with a written reason only when the finding is a
@@ -55,8 +55,8 @@ Treat as an incident, not a chore.
 ## Pages deploy fails
 
 1. `gh run view <run-id> --log-failed` on the Pages workflow.
-2. `gh api repos/enis1enis2/KeyGate/pages` — `build_type` must be `workflow`.
-3. If the site is not configured: `gh api -X POST repos/enis1enis2/KeyGate/pages -f build_type=workflow`.
+2. `gh api repos/KeyGateOrg/KeyGate/pages` — `build_type` must be `workflow`.
+3. If the site is not configured: `gh api -X POST repos/KeyGateOrg/KeyGate/pages -f build_type=workflow`.
 4. If the artifact upload failed, confirm `frontend/dist/index.html` exists and
    the workflow still points at `path: frontend/dist`. A demo build must also
    set `VITE_BASE=/KeyGate/`, otherwise the hashed assets resolve from `/assets`
@@ -83,7 +83,7 @@ Treat as an incident, not a chore.
    built from the branch, so a manual push does nothing until the workflow runs.
 3. First deployment can take 1–2 minutes to propagate; retry with a cache-bust
    query (`?v=2`).
-4. Direct URL: <https://enis1enis2.github.io/KeyGate/>.
+4. Direct URL: <https://keygateorg.github.io/KeyGate/>.
 
 ## Release fails or does not run
 

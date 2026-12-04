@@ -13,10 +13,10 @@ releases and Pages settings.
 gh auth status
 
 # Alert triage
-gh api "repos/enis1enis2/KeyGate/dependabot/alerts?per_page=100" `
+gh api "repos/KeyGateOrg/KeyGate/dependabot/alerts?per_page=100" `
   --jq '[.[] | {n: .number, state, sev: .security_advisory.severity, pkg: .dependency.package.name}]'
-gh api "repos/enis1enis2/KeyGate/code-scanning/alerts?state=open"
-gh api "repos/enis1enis2/KeyGate/secret-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/code-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/secret-scanning/alerts?state=open"
 
 # Runs and releases
 gh run list --limit 10
@@ -25,9 +25,9 @@ gh release list --limit 5
 gh release view --json tagName,targetCommitish,url
 
 # Pages
-gh api repos/enis1enis2/KeyGate/pages
-gh api -X POST repos/enis1enis2/KeyGate/pages -f build_type=workflow
-gh api -X POST repos/enis1enis2/KeyGate/pages/builds
+gh api repos/KeyGateOrg/KeyGate/pages
+gh api -X POST repos/KeyGateOrg/KeyGate/pages -f build_type=workflow
+gh api -X POST repos/KeyGateOrg/KeyGate/pages/builds
 ```
 
 Note: PowerShell splits `--jq` expressions that contain spaces. Keep them

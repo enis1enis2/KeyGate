@@ -1162,9 +1162,9 @@ The audit covered the source. GitHub's own scanners cover the repository state, 
 streams were triaged separately. Query used for each stream:
 
 ```powershell
-gh api "repos/enis1enis2/KeyGate/dependabot/alerts?per_page=100"
-gh api "repos/enis1enis2/KeyGate/code-scanning/alerts?state=open"
-gh api "repos/enis1enis2/KeyGate/secret-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/dependabot/alerts?per_page=100"
+gh api "repos/KeyGateOrg/KeyGate/code-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/secret-scanning/alerts?state=open"
 ```
 
 ### 10.1 Dependabot — 29 alerts, 0 open

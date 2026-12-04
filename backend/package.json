@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/enis1enis2/KeyGate.git"
+    "url": "git+https://github.com/KeyGateOrg/KeyGate.git"
   },
   "main": "dist/index.js",
   "type": "module",

@@ -1,6 +1,6 @@
 # KeyGate — Home Assistant integration
 
-A fully-covering custom integration for the [KeyGate](https://github.com/enis1enis2/KeyGate)
+A fully-covering custom integration for the [KeyGate](https://github.com/KeyGateOrg/KeyGate)
 self-hosted AI API gateway. It polls the KeyGate **management API** (`/api/*`) and exposes the
 gateway as Home Assistant devices, entities and services, and it can drive the
 OpenAI-compatible data plane (`/v1/*`) through a gateway key.

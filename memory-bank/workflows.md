@@ -64,11 +64,11 @@ seeded memory.
 1. Push to `main` touching `frontend/**` (or run the workflow manually).
 2. `configure-pages` reads the repository's Pages configuration
    (`build_type=workflow`, enabled once via
-   `gh api -X POST repos/enis1enis2/KeyGate/pages -f build_type=workflow`).
+   `gh api -X POST repos/KeyGateOrg/KeyGate/pages -f build_type=workflow`).
 3. `setup-node` installs from `frontend/package-lock.json`; `npm run build:demo`
    runs with `VITE_DEMO=1` and `VITE_BASE=/KeyGate/`, writing `frontend/dist`.
 4. `upload-pages-artifact` packs `frontend/dist`; `deploy-pages` publishes it to
-   <https://enis1enis2.github.io/KeyGate/>.
+   <https://keygateorg.github.io/KeyGate/>.
 
 The deployed demo never contacts a backend: no `/api` or `/v1` request leaves the
 browser, all values are fictional, and every reload rebuilds the seed state.
@@ -91,10 +91,10 @@ SQLite file is the only stateful artifact.
 ## Alert and dependency workflow
 
 ```powershell
-gh api "repos/enis1enis2/KeyGate/dependabot/alerts?per_page=100" `
+gh api "repos/KeyGateOrg/KeyGate/dependabot/alerts?per_page=100" `
   --jq '[.[] | {n: .number, state, sev: .security_advisory.severity, pkg: .dependency.package.name}]'
-gh api "repos/enis1enis2/KeyGate/code-scanning/alerts?state=open"
-gh api "repos/enis1enis2/KeyGate/secret-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/code-scanning/alerts?state=open"
+gh api "repos/KeyGateOrg/KeyGate/secret-scanning/alerts?state=open"
 ```
 
 Dependabot PRs are merged after CI is green. CodeQL runs on `main`, on PRs and
