@@ -9,15 +9,15 @@
 <p>Sağlayıcı anahtarlarını havuzlayın, hataları otomatik atlatın, kullanımı ölçün ve bütçe uygulayın — tek bir Node.js servisi ve SQLite ile kendi sunucunuzda.</p>
 
 <p>
-  <a href="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/enis1enis2/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/enis1enis2/KeyGate" alt="Son sürüm"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/enis1enis2/KeyGate" alt="MIT lisansı"></a>
+  <a href="https://github.com/KeyGateOrg/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/KeyGateOrg/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/KeyGateOrg/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/KeyGateOrg/KeyGate" alt="Son sürüm"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/KeyGateOrg/KeyGate" alt="MIT lisansı"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node.js 22 veya üzeri">
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker hazır"></a>
 </p>
 
 <p>
-  <a href="https://enis1enis2.github.io/KeyGate/">Canlı demo</a> ·
+  <a href="https://keygateorg.github.io/KeyGate/">Canlı demo</a> ·
   <a href="#hızlı-başlangıç">Hızlı başlangıç</a> ·
   <a href="#özellikler">Özellikler</a> ·
   <a href="#api-referansı">API</a> ·
@@ -81,7 +81,7 @@ OpenAI SDK · LangChain · Open WebUI · n8n · curl
 ### Docker Compose (önerilen)
 
 ```bash
-git clone https://github.com/enis1enis2/KeyGate.git
+git clone https://github.com/KeyGateOrg/KeyGate.git
 cd KeyGate
 
 cp .env.example .env
@@ -377,7 +377,7 @@ Tam tehdit modeli ve bildirim süreci için [`SECURITY.md`](SECURITY.md) dosyas�
 
 | Belge | İçerik |
 | :--- | :--- |
-| [Canlı demo](https://enis1enis2.github.io/KeyGate/) | Tarayıcı içi sahte API ile gerçek konsol (`frontend/src/demo/`) — arka uç yok, yenilemede sıfırlanır |
+| [Canlı demo](https://keygateorg.github.io/KeyGate/) | Tarayıcı içi sahte API ile gerçek konsol (`frontend/src/demo/`) — arka uç yok, yenilemede sıfırlanır |
 | [`memory-bank/`](memory-bank/) | İşletim el kitabı: proje, iş akışları, araçlar, runbook |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Geliştirme kurulumu, kod kuralları, pull request süreci |
 | [`SECURITY.md`](SECURITY.md) | Güvenlik mimarisi, bildirim politikası, anahtar rotasyonu |

@@ -11,15 +11,15 @@
 <p>Proudly Made in Türkiye</p>
 
 <p>
-  <a href="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/enis1enis2/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/enis1enis2/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/enis1enis2/KeyGate" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/enis1enis2/KeyGate" alt="MIT license"></a>
+  <a href="https://github.com/KeyGateOrg/KeyGate/actions/workflows/ci.yml"><img src="https://github.com/KeyGateOrg/KeyGate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/KeyGateOrg/KeyGate/releases/latest"><img src="https://img.shields.io/github/v/release/KeyGateOrg/KeyGate" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/KeyGateOrg/KeyGate" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white" alt="Node.js 22 or newer">
   <a href="Dockerfile"><img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker ready"></a>
 </p>
 
 <p>
-  <a href="https://enis1enis2.github.io/KeyGate/">Live demo</a> ·
+  <a href="https://keygateorg.github.io/KeyGate/">Live demo</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#api-reference">API</a> ·
@@ -81,7 +81,7 @@ OpenAI SDK · LangChain · Open WebUI · n8n · curl
 ### Docker Compose (recommended)
 
 ```bash
-git clone https://github.com/enis1enis2/KeyGate.git
+git clone https://github.com/KeyGateOrg/KeyGate.git
 cd KeyGate
 
 cp .env.example .env
@@ -574,7 +574,7 @@ For the full threat model and reporting process, see [`SECURITY.md`](SECURITY.md
 
 | Document | Contents |
 | :--- | :--- |
-| [Live demo](https://enis1enis2.github.io/KeyGate/) | Real console with an in-browser mock API (`frontend/src/demo/`) — no backend, resets on reload |
+| [Live demo](https://keygateorg.github.io/KeyGate/) | Real console with an in-browser mock API (`frontend/src/demo/`) — no backend, resets on reload |
 | [`memory-bank/`](memory-bank/) | Operating manual: project, workflows, tools, runbook |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development setup, code conventions, pull-request process |
 | [`SECURITY.md`](SECURITY.md) | Security architecture, disclosure policy, key rotation |

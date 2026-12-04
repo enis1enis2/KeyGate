@@ -226,7 +226,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-500">
             {demoMode ? (
               <a
-                href="https://github.com/enis1enis2/KeyGate"
+                href="https://github.com/KeyGateOrg/KeyGate"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="transition-colors hover:text-indigo-300"
