@@ -41,6 +41,8 @@ export interface RestoreDrillOptions {
   healthTimeoutMs?: number;
   /** Keep a drill-owned scratch directory even on success (debugging). */
   keepScratch?: boolean;
+  /** Aborts the drill and stops the server it booted; used by graceful shutdown. */
+  signal?: AbortSignal;
   /** Injectable for tests; defaults to booting `dist/index.js` (or tsx in development). */
   boot?: RestoreDrillBoot;
 }
@@ -145,20 +147,57 @@ async function bootServerProcess(context: RestoreDrillBootContext): Promise<Rest
   };
 }
 
-async function waitForHealthy(url: string, timeoutMs: number): Promise<unknown> {
+function abortError(): Error {
+  return new Error('restore drill aborted');
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError();
+}
+
+/** Resolves symlinks/junctions for an existing path, or for a not-yet-created file's parent. */
+function canonicalPath(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return path.join(fs.realpathSync.native(path.dirname(resolved)), path.basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+/** True when both paths resolve (including symlinks) to the same file. Windows paths are case-insensitive. */
+function samePath(a: string, b: string): boolean {
+  const canonicalA = canonicalPath(a);
+  const canonicalB = canonicalPath(b);
+  return process.platform === 'win32'
+    ? canonicalA.toLowerCase() === canonicalB.toLowerCase()
+    : canonicalA === canonicalB;
+}
+
+async function waitForHealthy(url: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
   const deadline = Date.now() + timeoutMs;
   let lastError = '';
   while (Date.now() < deadline) {
+    throwIfAborted(signal);
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      const timeoutSignal = AbortSignal.timeout(2000);
+      const res = await fetch(url, {
+        signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+      });
       const body = (await res.json()) as { status?: string; database?: string };
       if (res.ok && body.status === 'healthy' && body.database === 'ok') return body;
       lastError = `HTTP ${res.status} ${JSON.stringify(body)}`;
     } catch (err) {
+      if (signal?.aborted) throw abortError();
       lastError = err instanceof Error ? err.message : String(err);
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  throwIfAborted(signal);
   throw new Error(`/healthz did not become healthy within ${timeoutMs}ms${lastError ? `: ${lastError}` : ''}`);
 }
 
@@ -169,6 +208,7 @@ async function waitForHealthy(url: string, timeoutMs: number): Promise<unknown> 
  */
 export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promise<RestoreDrillResult> {
   const started = Date.now();
+  const signal = options.signal;
   const dbPath = options.dbPath ?? CONFIG.dbPath;
   const backupDir = options.backupDir ?? defaultBackupDir(dbPath);
   const baseName = options.baseName ?? backupBaseName(dbPath);
@@ -186,6 +226,8 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
   let scratchDb = '';
 
   try {
+    throwIfAborted(signal);
+
     const info = lastBackupInfo(backupDir, baseName);
     if (!info.path) throw new Error(`No backup found in ${backupDir} for ${baseName}`);
     backup = info.path;
@@ -202,8 +244,15 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
       fs.mkdirSync(scratchDir, { recursive: true });
     }
     scratchDb = path.join(scratchDir, 'keygate.sqlite');
+    if (samePath(scratchDb, dbPath)) {
+      throw new Error(
+        `scratch database ${scratchDb} resolves to the live database; choose a different scratch directory`
+      );
+    }
 
     restoreDatabase(backup, scratchDb);
+    throwIfAborted(signal);
+
     keyCheck = checkKeys(scratchDb);
     if (keyCheck.undecryptable > 0) {
       throw new Error(
@@ -211,12 +260,14 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
           `(${keyCheck.undecryptableRows.map((row) => row.id).slice(0, 5).join(', ')})`
       );
     }
+    throwIfAborted(signal);
 
     const port = await freePort();
     healthUrl = `http://127.0.0.1:${port}/healthz`;
     const boot = options.boot ?? bootServerProcess;
     booted = await boot({ dbPath: scratchDb, port, env: childEnv(scratchDb, port) });
-    healthBody = await waitForHealthy(healthUrl, timeoutMs);
+    throwIfAborted(signal);
+    healthBody = await waitForHealthy(healthUrl, timeoutMs, signal);
   } catch (err) {
     errors.push(err instanceof Error ? err.message : String(err));
   } finally {
@@ -227,7 +278,9 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
         errors.push(`failed to stop drill server: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    if (!options.keepScratch && errors.length === 0 && createdScratch) {
+    // A shutdown abort still owns its temp directory; only a real failure keeps it for inspection.
+    const aborted = errors.includes('restore drill aborted');
+    if (!options.keepScratch && createdScratch && (errors.length === 0 || aborted)) {
       fs.rmSync(scratchDir, { recursive: true, force: true });
     }
   }
@@ -256,7 +309,8 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
     // Journaling is best-effort; the drill result is still returned and logged by the caller.
   }
 
-  if (!result.ok && CONFIG.backup.alertWebhook) {
+  // A shutdown abort is not a backup failure, so it must not page anyone.
+  if (!result.ok && !signal?.aborted && CONFIG.backup.alertWebhook) {
     void notifyBackupFailure(CONFIG.backup.alertWebhook, {
       event: 'restore-drill-failed',
       backup: result.backup,
@@ -268,32 +322,49 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
 }
 
 let drillTimer: ReturnType<typeof setInterval> | null = null;
-let drillInFlight = false;
+let activeDrill: Promise<void> | null = null;
+let activeDrillController: AbortController | null = null;
 
-/** Starts the in-process drill interval. `0` disables it (the default). */
-export function startRestoreDrillScheduler(intervalHours: number): void {
-  if (drillTimer || intervalHours <= 0) return;
-  drillTimer = setInterval(() => {
-    if (drillInFlight) return;
-    drillInFlight = true;
-    void runRestoreDrill()
-      .then((result) => {
-        if (result.ok) {
-          console.log(`[RestoreDrill] OK: restored ${result.backup} and reached /healthz in ${result.durationMs}ms`);
-        } else {
-          console.error(`[RestoreDrill] FAILED: ${result.errors.join('; ')}`);
-        }
-      })
-      .catch((err) => console.error('[RestoreDrill] FAILED:', err))
-      .finally(() => {
-        drillInFlight = false;
-      });
-  }, intervalHours * 60 * 60 * 1000);
+function runScheduledDrill(
+  drill: (options?: RestoreDrillOptions) => Promise<RestoreDrillResult>
+): void {
+  if (activeDrill) return;
+  const controller = new AbortController();
+  activeDrillController = controller;
+  activeDrill = drill({ signal: controller.signal })
+    .then((result) => {
+      if (result.ok) {
+        console.log(`[RestoreDrill] OK: restored ${result.backup} and reached /healthz in ${result.durationMs}ms`);
+      } else {
+        console.error(`[RestoreDrill] FAILED: ${result.errors.join('; ')}`);
+      }
+    })
+    .catch((err) => console.error('[RestoreDrill] FAILED:', err))
+    .finally(() => {
+      activeDrill = null;
+      activeDrillController = null;
+    });
 }
 
-export function stopRestoreDrillScheduler(): void {
+/** Starts the in-process drill interval. `0` disables it (the default). */
+export function startRestoreDrillScheduler(
+  intervalHours: number,
+  drill: (options?: RestoreDrillOptions) => Promise<RestoreDrillResult> = runRestoreDrill
+): void {
+  if (drillTimer || intervalHours <= 0) return;
+  drillTimer = setInterval(() => runScheduledDrill(drill), intervalHours * 60 * 60 * 1000);
+}
+
+/**
+ * Stops future drills and aborts/awaits any drill already running, so its booted gateway and
+ * scratch database do not outlive the process.
+ */
+export async function stopRestoreDrillScheduler(): Promise<void> {
   if (drillTimer) {
     clearInterval(drillTimer);
     drillTimer = null;
   }
+  activeDrillController?.abort();
+  const pending = activeDrill;
+  if (pending) await pending;
 }

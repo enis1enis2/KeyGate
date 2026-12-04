@@ -10,8 +10,11 @@ import { backupDatabase } from '../src/db/backup.js';
 import { encryptSecret } from '../src/crypto.js';
 import {
   runRestoreDrill,
+  startRestoreDrillScheduler,
+  stopRestoreDrillScheduler,
   type RestoreDrillBoot,
   type RestoreDrillBootContext,
+  type RestoreDrillResult,
 } from '../src/db/restore-drill.js';
 
 const dirs: string[] = [];
@@ -69,7 +72,8 @@ function healthBoot(status: 'healthy' | 'unhealthy'): RestoreDrillBoot {
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await stopRestoreDrillScheduler();
   for (const dir of dirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -121,6 +125,57 @@ describe('restore drill', () => {
     expect(fs.existsSync(result.scratchDb)).toBe(true);
   });
 
+  it('refuses a scratch directory that resolves to the live database', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backupDir = path.join(dir, 'backups');
+    backupDatabase(dbPath, backupDir);
+    const liveBefore = fs.readFileSync(dbPath);
+
+    const result = await runRestoreDrill({
+      dbPath,
+      backupDir,
+      scratchDir: dir,
+      boot: healthBoot('healthy'),
+      healthTimeoutMs: 200,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(' ')).toMatch(/live database/i);
+    // The live database must still hold its original rows, not the restored copy.
+    expect(fs.readFileSync(dbPath).equals(liveBefore)).toBe(true);
+  });
+
+  it('refuses a symlinked scratch directory that resolves to the live database', async (ctx) => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backupDir = path.join(dir, 'backups');
+    backupDatabase(dbPath, backupDir);
+    const liveBefore = fs.readFileSync(dbPath);
+
+    const alias = path.join(tempDir(), 'live-dir-alias');
+    try {
+      fs.symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      ctx.skip();
+      return;
+    }
+
+    const result = await runRestoreDrill({
+      dbPath,
+      backupDir,
+      scratchDir: alias,
+      boot: healthBoot('healthy'),
+      healthTimeoutMs: 200,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(' ')).toMatch(/live database/i);
+    expect(fs.readFileSync(dbPath).equals(liveBefore)).toBe(true);
+  });
+
   it('fails when there is no backup to restore', async () => {
     const dir = tempDir();
     const dbPath = path.join(dir, 'keygate.sqlite');
@@ -162,5 +217,81 @@ describe('restore drill', () => {
     expect(result.errors.join(' ')).not.toMatch(/must not boot/);
     expect(booted).toBe(false);
     expect(result.keyCheck?.undecryptable).toBe(1);
+  });
+
+  it('aborts an in-flight drill and stops the server it booted', async () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backupDir = path.join(dir, 'backups');
+    backupDatabase(dbPath, backupDir);
+
+    const controller = new AbortController();
+    let stopped = false;
+
+    const result = await runRestoreDrill({
+      dbPath,
+      backupDir,
+      signal: controller.signal,
+      healthTimeoutMs: 10_000,
+      boot: async ({ port }) => {
+        const server = http.createServer((request, response) => {
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ status: 'starting', database: 'ok' }));
+        });
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(port, '127.0.0.1', () => resolve());
+        });
+        setTimeout(() => controller.abort(), 50);
+        return {
+          stop: async () => {
+            stopped = true;
+            await new Promise<void>((resolve, reject) => {
+              server.close((err) => (err ? reject(err) : resolve()));
+            });
+          },
+        };
+      },
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(' ')).toMatch(/aborted/i);
+    expect(result.durationMs).toBeLessThan(5000);
+    expect(stopped).toBe(true);
+    // A drill-owned scratch directory is removed even though the drill failed via abort.
+    expect(fs.existsSync(result.scratchDb)).toBe(false);
+  });
+
+  it('aborts and awaits the active scheduled drill during shutdown', async () => {
+    let aborted = false;
+    startRestoreDrillScheduler(
+      0.000001,
+      (options) =>
+        new Promise<RestoreDrillResult>((resolve) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              resolve({
+                ok: false,
+                backup: null,
+                scratchDb: '',
+                healthUrl: '',
+                healthBody: null,
+                keyCheck: null,
+                manifest: null,
+                errors: ['restore drill aborted'],
+                durationMs: 0,
+              });
+            },
+            { once: true }
+          );
+        })
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await stopRestoreDrillScheduler();
+    expect(aborted).toBe(true);
   });
 });
