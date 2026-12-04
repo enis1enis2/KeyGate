@@ -837,6 +837,12 @@ export const ChatHistoryRepo = {
     return db.prepare(`SELECT * FROM chat_history WHERE trace_id = ? ORDER BY created_at ASC, role ASC`).all(traceId) as ChatHistoryRecord[];
   },
 
+  getById(id: string): ChatHistoryRecord | null {
+    const db = getDb();
+    const row = db.prepare(`SELECT * FROM chat_history WHERE id = ?`).get(id);
+    return (row as ChatHistoryRecord) || null;
+  },
+
   deleteById(id: string): boolean {
     const db = getDb();
     const res = db.prepare(`DELETE FROM chat_history WHERE id = ?`).run(id);

@@ -91,6 +91,8 @@ async function rotateGatewayKey(request: FastifyRequest, reply: FastifyReply) {
     return reply.status(404).send({ error: 'Gateway key not found or already revoked.' });
   }
 
+  // The old token stops working on the next request; keep a rollback point for the credential.
+  snapshotBeforeDestructive(CONFIG.dbPath);
   const body = (request.body ?? {}) as { expires_in_days?: number };
   const { rawToken, tokenHash, tokenPrefix, tokenSuffix } = generateGatewayToken('kg-live');
   const expiresAt = expiresAtFromDays(body.expires_in_days);
@@ -124,7 +126,13 @@ async function bulkRotateGatewayKeys(request: FastifyRequest, reply: FastifyRepl
   const body = request.body as { ids: string[]; expires_in_days?: number };
   const ids = [...new Set(body.ids)];
   const expiresAt = expiresAtFromDays(body.expires_in_days);
-  const names = new Map(GatewayKeyRepo.getAll().map((key) => [key.id, key.name]));
+  const existing = GatewayKeyRepo.getAll();
+  const names = new Map(existing.map((key) => [key.id, key.name]));
+  const activeIds = new Set(existing.filter((key) => key.is_active).map((key) => key.id));
+  if (ids.some((id) => activeIds.has(id))) {
+    // At least one live credential will be replaced; do not rotate half the set without a backup.
+    snapshotBeforeDestructive(CONFIG.dbPath);
+  }
 
   const generated = ids.map((id) => {
     const token = generateGatewayToken('kg-live');
@@ -175,6 +183,10 @@ async function setGatewayKeyExpiry(request: FastifyRequest, reply: FastifyReply)
 
 async function revokeGatewayKey(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
+  if (GatewayKeyRepo.getById(id)?.is_active) {
+    // Revocation is not reversible through the API; keep the active credential in a snapshot.
+    snapshotBeforeDestructive(CONFIG.dbPath);
+  }
   return reply.send({ success: GatewayKeyRepo.revoke(id) });
 }
 

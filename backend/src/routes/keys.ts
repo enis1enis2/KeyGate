@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync } from 'fastify';
 import crypto from 'crypto';
+import { CONFIG } from '../config.js';
 import { ApiKeyRepo, ProviderRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import { encryptSecret, maskKey } from '../crypto.js';
 import { CircuitBreakerManager } from '../engine/circuit-breaker.js';
 import { idParams, keyCapsSchema, trimmedString } from './schemas.js';
@@ -139,6 +141,10 @@ export const keysRoutes: FastifyPluginAsync = async (fastify) => {
   // Delete key
   fastify.delete('/api/keys/:id', { schema: { params: idParams } }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (ApiKeyRepo.getById(id)) {
+      // Upstream credentials are unrecoverable after deletion; snapshot before the row is gone.
+      snapshotBeforeDestructive(CONFIG.dbPath);
+    }
     const deleted = ApiKeyRepo.delete(id);
     return reply.send({ success: deleted });
   });
