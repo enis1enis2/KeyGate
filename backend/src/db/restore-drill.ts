@@ -155,13 +155,27 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError();
 }
 
-/** True when both paths resolve to the same file. Windows paths are case-insensitive. */
+/** Resolves symlinks/junctions for an existing path, or for a not-yet-created file's parent. */
+function canonicalPath(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return path.join(fs.realpathSync.native(path.dirname(resolved)), path.basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+/** True when both paths resolve (including symlinks) to the same file. Windows paths are case-insensitive. */
 function samePath(a: string, b: string): boolean {
-  const resolvedA = path.resolve(a);
-  const resolvedB = path.resolve(b);
+  const canonicalA = canonicalPath(a);
+  const canonicalB = canonicalPath(b);
   return process.platform === 'win32'
-    ? resolvedA.toLowerCase() === resolvedB.toLowerCase()
-    : resolvedA === resolvedB;
+    ? canonicalA.toLowerCase() === canonicalB.toLowerCase()
+    : canonicalA === canonicalB;
 }
 
 async function waitForHealthy(url: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
@@ -264,7 +278,9 @@ export async function runRestoreDrill(options: RestoreDrillOptions = {}): Promis
         errors.push(`failed to stop drill server: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    if (!options.keepScratch && errors.length === 0 && createdScratch) {
+    // A shutdown abort still owns its temp directory; only a real failure keeps it for inspection.
+    const aborted = errors.includes('restore drill aborted');
+    if (!options.keepScratch && createdScratch && (errors.length === 0 || aborted)) {
       fs.rmSync(scratchDir, { recursive: true, force: true });
     }
   }

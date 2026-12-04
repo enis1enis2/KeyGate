@@ -147,6 +147,35 @@ describe('restore drill', () => {
     expect(fs.readFileSync(dbPath).equals(liveBefore)).toBe(true);
   });
 
+  it('refuses a symlinked scratch directory that resolves to the live database', async (ctx) => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backupDir = path.join(dir, 'backups');
+    backupDatabase(dbPath, backupDir);
+    const liveBefore = fs.readFileSync(dbPath);
+
+    const alias = path.join(tempDir(), 'live-dir-alias');
+    try {
+      fs.symlinkSync(dir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      ctx.skip();
+      return;
+    }
+
+    const result = await runRestoreDrill({
+      dbPath,
+      backupDir,
+      scratchDir: alias,
+      boot: healthBoot('healthy'),
+      healthTimeoutMs: 200,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.errors.join(' ')).toMatch(/live database/i);
+    expect(fs.readFileSync(dbPath).equals(liveBefore)).toBe(true);
+  });
+
   it('fails when there is no backup to restore', async () => {
     const dir = tempDir();
     const dbPath = path.join(dir, 'keygate.sqlite');
@@ -203,7 +232,6 @@ describe('restore drill', () => {
     const result = await runRestoreDrill({
       dbPath,
       backupDir,
-      scratchDir: path.join(dir, 'scratch'),
       signal: controller.signal,
       healthTimeoutMs: 10_000,
       boot: async ({ port }) => {
@@ -231,6 +259,8 @@ describe('restore drill', () => {
     expect(result.errors.join(' ')).toMatch(/aborted/i);
     expect(result.durationMs).toBeLessThan(5000);
     expect(stopped).toBe(true);
+    // A drill-owned scratch directory is removed even though the drill failed via abort.
+    expect(fs.existsSync(result.scratchDb)).toBe(false);
   });
 
   it('aborts and awaits the active scheduled drill during shutdown', async () => {
