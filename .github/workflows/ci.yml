@@ -91,7 +91,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build image
-        run: docker build -t keygate:ci .
+        run: docker build --build-arg KEYGATE_BUILD_VERSION="${GITHUB_SHA}" -t keygate:ci .
       - name: Start and probe the image
         run: |
           docker run -d --name keygate-ci -p 3000:3000 \

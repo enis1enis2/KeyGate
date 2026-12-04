@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -20,7 +21,8 @@ import {
   verifyBackupManifest,
   type BackupManifest,
 } from '../src/db/manifest.js';
-import { keyFingerprint } from '../src/crypto.js';
+import { CONFIG } from '../src/config.js';
+import { encryptSecret, keyFingerprint } from '../src/crypto.js';
 
 const dirs: string[] = [];
 
@@ -51,7 +53,40 @@ function writeManifest(file: string, manifest: BackupManifest): void {
   fs.writeFileSync(manifestPath(file), JSON.stringify(manifest, null, 2));
 }
 
+
+const ALGORITHM = 'aes-256-gcm';
+const previousKeys: Buffer[] = [];
+
+function encryptWith(
+  key: Buffer,
+  plainText: string
+): { encrypted: string; iv: string; tag: string } {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
+  let encrypted = cipher.update(plainText, 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  return { encrypted, iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex') };
+}
+
+function insertApiKey(
+  file: string,
+  id: string,
+  sealed: { encrypted: string; iv: string; tag: string }
+): void {
+  const db = new Database(file);
+  db.prepare(
+    `INSERT INTO api_keys (id, provider_id, key_name, encrypted_key, iv, tag, key_prefix, key_suffix)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, 'p1', id, sealed.encrypted, sealed.iv, sealed.tag, 'kg-live', 'abcd');
+  db.close();
+}
+
 afterEach(() => {
+  while (previousKeys.length > 0) {
+    const key = previousKeys.pop()!;
+    const index = CONFIG.previousMasterKeys.findIndex((candidate) => candidate.equals(key));
+    if (index >= 0) CONFIG.previousMasterKeys.splice(index, 1);
+  }
   for (const dir of dirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -70,10 +105,65 @@ describe('backup sidecar manifest', () => {
     expect(manifest.sha256).toBe(sha256File(backup));
     expect(manifest.sizeBytes).toBe(fs.statSync(backup).size);
     expect(manifest.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-    expect(manifest.appVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(manifest.appVersion.length).toBeGreaterThan(0);
+    expect(manifest.keyFingerprints).toEqual([keyFingerprint()]);
     expect(manifest.keyFingerprint).toBe(keyFingerprint());
     expect(manifest.tables.providers).toBe(1);
     expect(manifest.tables.api_keys).toBe(0);
+  });
+
+  it('records an explicit build version instead of the constant package version', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const previous = process.env.KEYGATE_BUILD_VERSION;
+    process.env.KEYGATE_BUILD_VERSION = 'v9.9.9-test';
+    try {
+      const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+      expect(readManifest(backup).appVersion).toBe('v9.9.9-test');
+    } finally {
+      if (previous === undefined) delete process.env.KEYGATE_BUILD_VERSION;
+      else process.env.KEYGATE_BUILD_VERSION = previous;
+    }
+  });
+
+  it('rejects a snapshot whose rows no configured key can decrypt', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    insertApiKey(dbPath, 'foreign', encryptWith(crypto.randomBytes(32), 'sk-foreign'));
+
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const manifest = readManifest(backup);
+    expect(manifest.keyFingerprint).toBe('unknown');
+    expect(manifest.keyFingerprints).toEqual([]);
+
+    const check = verifyBackupManifest(backup);
+    expect(check.ok).toBe(false);
+    expect(check.issues.join(' ')).toMatch(/key fingerprint unknown/);
+  });
+
+  it('records keys that can decrypt a snapshot taken during a master-key rotation', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+
+    const previousKey = crypto.createHash('sha256').update('previous_key_for_rotation_test').digest();
+    insertApiKey(dbPath, 'old-1', encryptWith(previousKey, 'sk-retired-1'));
+    insertApiKey(dbPath, 'old-2', encryptWith(previousKey, 'sk-retired-2'));
+    insertApiKey(dbPath, 'new-1', encryptSecret('sk-current'));
+
+    CONFIG.previousMasterKeys.push(previousKey);
+    previousKeys.push(previousKey);
+
+    const backup = backupDatabase(dbPath, path.join(dir, 'backups'));
+    const manifest = readManifest(backup);
+    expect(manifest.keyFingerprint).toBe(keyFingerprint(previousKey));
+    expect(manifest.keyFingerprints).toEqual(
+      expect.arrayContaining([keyFingerprint(), keyFingerprint(previousKey)])
+    );
+    expect(manifest.keyFingerprints).toHaveLength(2);
+    expect(verifyBackupManifest(backup).ok).toBe(true);
   });
 
   it('blocks a restore when the snapshot no longer matches its checksum', () => {

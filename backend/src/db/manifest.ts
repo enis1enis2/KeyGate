@@ -1,9 +1,15 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
-import { keyFingerprint, knownKeyFingerprints } from '../crypto.js';
+import {
+  decryptSecretWithKey,
+  keyFingerprint,
+  knownKeyFingerprints,
+  masterKeyCandidates,
+} from '../crypto.js';
 import { CURRENT_SCHEMA_VERSION } from './migrations.js';
 
 /** Sidecar written next to every snapshot. */
@@ -19,6 +25,8 @@ export interface BackupManifest {
   schemaVersion: number;
   appVersion: string;
   keyFingerprint: string;
+  /** Every configured master key needed to decrypt rows; absent on legacy manifests. */
+  keyFingerprints?: string[];
   /** Row count per table, or -1 when a table cannot be counted. */
   tables: Record<string, number>;
 }
@@ -42,7 +50,7 @@ export interface ManifestVerifyOptions {
   ignoreKeyFingerprint?: boolean;
 }
 
-function readAppVersion(): string {
+function readPackageVersion(): string {
   try {
     // src/db/manifest.ts and dist/db/manifest.js both sit two levels below the package root.
     const pkgPath = fileURLToPath(new URL('../../package.json', import.meta.url));
@@ -53,7 +61,78 @@ function readAppVersion(): string {
   }
 }
 
-const APP_VERSION = readAppVersion();
+function readGitSha(): string | null {
+  try {
+    const root = fileURLToPath(new URL('../..', import.meta.url));
+    const sha = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+    return /^[0-9a-f]{7,40}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Meaningful build identity for a snapshot: an explicit `KEYGATE_BUILD_VERSION` (release tag or
+ * CI-provided value), then `ref@sha` from GitHub, then the local git SHA, then the package version.
+ * The package version alone is constant across releases and made manifests indistinguishable.
+ */
+function resolveAppVersion(): string {
+  const explicit = process.env.KEYGATE_BUILD_VERSION?.trim();
+  if (explicit) return explicit;
+
+  const sha = process.env.GITHUB_SHA?.trim() || readGitSha();
+  const ref = process.env.GITHUB_REF_NAME?.trim();
+  if (sha && ref) return `${ref}@${sha.slice(0, 12)}`;
+  if (sha) return `${readPackageVersion()}+${sha.slice(0, 12)}`;
+  return readPackageVersion();
+}
+
+interface KeyRow {
+  encrypted_key: string;
+  iv: string;
+  tag: string;
+}
+
+/**
+ * Picks a key that can actually decrypt the snapshot. During a rotation a snapshot can contain
+ * rows written with the previous key (or a mix of both), so recording the current key blindly is
+ * misleading. The primary fingerprint is the key that decrypts the most rows; the full list is
+ * every key needed to read the snapshot, which verification requires the restore host to have.
+ */
+function detectKeyFingerprints(rows: KeyRow[]): { primary: string; all: string[] } {
+  if (rows.length === 0) {
+    const fingerprint = keyFingerprint();
+    return { primary: fingerprint, all: [fingerprint] };
+  }
+
+  const candidates = masterKeyCandidates();
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    for (const candidate of candidates) {
+      try {
+        decryptSecretWithKey(candidate.key, row.encrypted_key, row.iv, row.tag);
+        counts.set(candidate.fingerprint, (counts.get(candidate.fingerprint) ?? 0) + 1);
+        break;
+      } catch {
+        // Try the next candidate; GCM authentication rejects a wrong key.
+      }
+    }
+  }
+
+  // Candidate order is current first, so a tie still reflects the current key.
+  const all = candidates.map((candidate) => candidate.fingerprint).filter((fp) => counts.has(fp));
+  if (all.length === 0) return { primary: 'unknown', all: [] };
+  let primary = all[0]!;
+  for (const fingerprint of all) {
+    if ((counts.get(fingerprint) ?? 0) > (counts.get(primary) ?? 0)) primary = fingerprint;
+  }
+  return { primary, all };
+}
 
 export function manifestPath(file: string): string {
   return `${file}${BACKUP_MANIFEST_SUFFIX}`;
@@ -73,8 +152,17 @@ export function writeBackupManifest(file: string): BackupManifest {
   db.pragma('busy_timeout = 5000');
   let schemaVersion = 0;
   const tables: Record<string, number> = {};
+  let keyInfo = detectKeyFingerprints([]);
   try {
     schemaVersion = db.pragma('user_version', { simple: true }) as number;
+    try {
+      const keyRows = db
+        .prepare('SELECT encrypted_key, iv, tag FROM api_keys')
+        .all() as KeyRow[];
+      keyInfo = detectKeyFingerprints(keyRows);
+    } catch {
+      // Older schemas may lack the table or its encrypted columns; keep the current-key default.
+    }
     const names = (
       db
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
@@ -99,8 +187,9 @@ export function writeBackupManifest(file: string): BackupManifest {
     sha256: sha256File(file),
     sizeBytes: fs.statSync(file).size,
     schemaVersion,
-    appVersion: APP_VERSION,
-    keyFingerprint: keyFingerprint(),
+    appVersion: resolveAppVersion(),
+    keyFingerprint: keyInfo.primary,
+    keyFingerprints: keyInfo.all,
     tables,
   };
   fs.writeFileSync(manifestPath(file), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
@@ -165,11 +254,24 @@ export function verifyBackupManifest(
   }
 
   const accepted = options.acceptedKeyFingerprints ?? knownKeyFingerprints();
-  if (!options.ignoreKeyFingerprint && (!manifest.keyFingerprint || !accepted.includes(manifest.keyFingerprint))) {
-    issues.push(
-      `key fingerprint ${manifest.keyFingerprint ?? '(missing)'} does not match the configured master key; ` +
-        'set KEYGATE_MASTER_KEY_PREVIOUS or restore with --ignore-manifest'
+  if (!options.ignoreKeyFingerprint) {
+    // New manifests list every key needed to read the snapshot. A mixed mid-rotation snapshot
+    // therefore requires both keys to be configured, not just one of them.
+    const required = Array.from(
+      new Set(
+        [manifest.keyFingerprint, ...(manifest.keyFingerprints ?? [])].filter(
+          (fingerprint): fingerprint is string =>
+            typeof fingerprint === 'string' && fingerprint.length > 0
+        )
+      )
     );
+    const missing = required.filter((fingerprint) => !accepted.includes(fingerprint));
+    if (required.length === 0 || missing.length > 0) {
+      issues.push(
+        `key fingerprint ${missing.join(', ') || manifest.keyFingerprint || '(missing)'} does not match the configured master key; ` +
+          'set KEYGATE_MASTER_KEY_PREVIOUS or restore with --ignore-manifest'
+      );
+    }
   }
 
   return { ok: issues.length === 0, manifest, issues };
