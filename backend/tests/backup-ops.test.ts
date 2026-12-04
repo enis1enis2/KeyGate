@@ -15,8 +15,10 @@ import {
   planByRetention,
   planPruneBackups,
   readBackupState,
+  recordBackupSuccess,
   startBackupScheduler,
   stopBackupScheduler,
+  verifyImmutableCopies,
   verifyRecentBackups,
   writeBackupState,
 } from '../src/db/backup.js';
@@ -130,6 +132,23 @@ describe('backup operations', () => {
     expect(fs.existsSync(`${copy}.manifest.json`)).toBe(true);
     expect(() => copyBackupImmutable(backup, immutableDir)).toThrow();
     expect(fs.statSync(copy).size).toBe(fs.statSync(backup).size);
+    expect(verifyImmutableCopies(immutableDir).issues).toEqual([]);
+
+    fs.rmSync(copy, { force: true });
+    expect(verifyImmutableCopies(immutableDir).issues.join(' ')).toMatch(/missing/);
+  });
+
+  it('records CLI/external backups so staleness sees them', () => {
+    const dir = tempDir();
+    const dbPath = path.join(dir, 'keygate.sqlite');
+    createDatabase(dbPath);
+    const backup = backupDatabase(dbPath);
+
+    expect(getBackupOpsStatus(dbPath, { staleAfterHours: 48 }).stale).toBe(true);
+    recordBackupSuccess(dbPath, backup);
+    const status = getBackupOpsStatus(dbPath, { staleAfterHours: 48 });
+    expect(status.stale).toBe(false);
+    expect(status.lastSuccessAt).not.toBeNull();
   });
 
   it('runs a catch-up backup immediately when no state exists', async () => {

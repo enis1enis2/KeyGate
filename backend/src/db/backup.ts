@@ -885,7 +885,17 @@ export function verifyRecentBackups(dir: string, baseName: string, count: number
   return summary;
 }
 
-/** Copies a finished backup and its sidecars to an append-only target with read-only permissions. */
+const IMMUTABLE_INDEX_NAME = '.immutable-index.jsonl';
+
+function fileSha256(file: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/**
+ * Copies a finished backup and its sidecars to an append-only target with read-only permissions,
+ * and records its hash in an append-only index. The index detects deletion/replacement by a host
+ * process; true WORM guarantees still require object-lock storage via `--upload-cmd`.
+ */
 export function copyBackupImmutable(file: string, dir: string): string {
   const dest = path.join(dir, path.basename(file));
   fs.mkdirSync(dir, { recursive: true });
@@ -899,7 +909,43 @@ export function copyBackupImmutable(file: string, dir: string): string {
     }
   }
   fs.chmodSync(dest, 0o444);
+  const entry = {
+    file: path.basename(dest),
+    sha256: fileSha256(dest),
+    size: fs.statSync(dest).size,
+    copiedAt: new Date().toISOString(),
+  };
+  fs.appendFileSync(path.join(dir, IMMUTABLE_INDEX_NAME), `${JSON.stringify(entry)}\n`);
   return dest;
+}
+
+export interface ImmutableVerifySummary {
+  checked: number;
+  issues: string[];
+}
+
+export function verifyImmutableCopies(dir: string): ImmutableVerifySummary {
+  const summary: ImmutableVerifySummary = { checked: 0, issues: [] };
+  const indexPath = path.join(dir, IMMUTABLE_INDEX_NAME);
+  if (!dir || !fs.existsSync(indexPath)) return summary;
+  for (const line of fs.readFileSync(indexPath, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let entry: { file?: string; sha256?: string; size?: number };
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (!entry.file || !entry.sha256) continue;
+    summary.checked += 1;
+    const file = path.join(dir, entry.file);
+    if (!fs.existsSync(file)) {
+      summary.issues.push(`${entry.file}: missing`);
+      continue;
+    }
+    if (fs.statSync(file).size !== entry.size) {
+      summary.issues.push(`${entry.file}: size changed`);
+      continue;
+    }
+    if (fileSha256(file) !== entry.sha256) summary.issues.push(`${entry.file}: checksum changed`);
+  }
+  return summary;
 }
 
 export interface BackupOpsStatus {
@@ -917,6 +963,17 @@ export interface BackupOpsStatus {
   ageSeconds: number | null;
   stale: boolean;
   schedulerRunning: boolean;
+}
+
+/** Lets the CLI/systemd timer feed the same freshness state as the in-process scheduler. */
+export function recordBackupSuccess(dbPath: string, file: string): void {
+  const state = readBackupState(dbPath);
+  const now = new Date().toISOString();
+  state.lastAttemptAt = now;
+  state.lastSuccessAt = now;
+  state.lastPath = file;
+  state.lastError = null;
+  writeBackupState(dbPath, state);
 }
 
 export function getBackupOpsStatus(
@@ -1087,6 +1144,17 @@ async function runScheduledBackup(config: BackupSchedulerConfig): Promise<void> 
     pruneBackups(dir, base, config.keepCount, config.keepDays);
     pruneByRetention(dir, base, config.keepDaily, config.keepWeekly, config.keepMonthly, config.keepYearly);
     const immutable = options.immutableDir ? copyBackupImmutable(file, options.immutableDir) : null;
+    if (options.immutableDir) {
+      const verify = verifyImmutableCopies(options.immutableDir);
+      if (verify.issues.length > 0) {
+        console.error(`[Backup] Immutable copies changed: ${verify.issues.join('; ')}`);
+        await postBackupEvent(alertWebhook, {
+          event: 'backup-immutable-tampered',
+          checked: verify.checked,
+          issues: verify.issues,
+        });
+      }
+    }
     state.lastSuccessAt = nowIso;
     state.lastPath = file;
     state.lastError = null;
@@ -1132,9 +1200,11 @@ function scheduleNextBackup(config: BackupSchedulerConfig): void {
   if (schedulerStopped || !schedulerConfig) return;
   const state = readBackupState(config.dbPath);
   const lastSuccess = state.lastSuccessAt ? Date.parse(state.lastSuccessAt) : NaN;
-  const delay = Number.isFinite(lastSuccess)
+  let delay = Number.isFinite(lastSuccess)
     ? Math.max(0, lastSuccess + config.intervalMs - Date.now())
     : 0;
+  // A failed run must not spin: retry after at most five minutes (or the interval, if shorter).
+  if (state.lastError) delay = Math.min(config.intervalMs, 5 * 60_000);
   state.nextRunAt = new Date(Date.now() + delay).toISOString();
   writeBackupState(config.dbPath, state);
   schedulerHandle = setTimeout(() => {

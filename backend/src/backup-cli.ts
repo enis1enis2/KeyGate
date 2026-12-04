@@ -38,6 +38,7 @@ import {
   snapshotPath,
   defaultBackupDir,
   backupBaseName,
+  recordBackupSuccess,
 } from './db/backup.js';
 import { verifyBackupManifest } from './db/manifest.js';
 
@@ -169,6 +170,7 @@ try {
       if (argv.length === 0) throw new Error('Empty --upload-cmd');
       execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
     }
+    recordBackupSuccess(dbPath, finalFile);
     appendBackupJournal(dbPath, {
       action: 'backup',
       file: finalFile,
