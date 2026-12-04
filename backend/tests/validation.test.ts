@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import fs from 'fs';
+import path from 'path';
 import yaml from 'yaml';
 import { buildServer } from '../src/server.js';
+import { CONFIG } from '../src/config.js';
+import { backupDatabase, defaultBackupDir } from '../src/db/backup.js';
 import { ProviderRepo, ModelAliasRepo, GatewayKeyRepo } from '../src/db/index.js';
 import { generateGatewayToken } from '../src/crypto.js';
 import type { ProviderSpec } from '../src/types/index.js';
@@ -223,6 +227,26 @@ describe('Request validation and boundary hardening', () => {
     expect(res.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(String(res.headers['content-security-policy'])).toContain("default-src 'self'");
     expect(String(res.headers['content-security-policy'])).toContain("frame-ancestors 'none'");
+  });
+
+  it('does not leak the backup directory on the unauthenticated health probe', async () => {
+    const backupDir = defaultBackupDir(CONFIG.dbPath);
+    backupDatabase(CONFIG.dbPath, backupDir);
+    try {
+      const res = await app.inject({ method: 'GET', url: '/healthz' });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { lastBackupPath: unknown };
+      expect(typeof body.lastBackupPath).toBe('string');
+      const name = body.lastBackupPath as string;
+      // Only the file name may leave the process: no POSIX or Windows directory separators.
+      expect(name).toBe(path.basename(name));
+      expect(name).not.toContain('/');
+      expect(name).not.toContain('\\');
+      expect(name).toMatch(/^keygate-test-\d+\.backup-.*\.sqlite$/);
+    } finally {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
   });
 
   it('rejects passthrough path traversal before reaching an upstream', async () => {
