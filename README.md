@@ -259,7 +259,9 @@ npm run restore -- rollback   # or: node dist/backup-cli.js rollback
 # List / prune / retention policy
 node dist/backup-cli.js list
 node dist/backup-cli.js prune --keep 7 --days 30
-node dist/backup-cli.js prune --retention daily=7 weekly=4
+node dist/backup-cli.js prune --retention daily=7 weekly=4 monthly=12 yearly=3
+# Preview what retention would keep/remove and why (no writes)
+node dist/backup-cli.js prune --retention daily=7 weekly=4 --dry-run
 
 # Diff two backups (row counts per table)
 node dist/backup-cli.js diff a.sqlite b.sqlite
@@ -273,6 +275,27 @@ node dist/backup-cli.js clone <src-db> <dest-db>
 # Master-key compatibility check
 node dist/backup-cli.js check-keys
 ```
+
+### Scheduled backup operations
+
+- The scheduler persists its state in `<db dir>/backup-state.json` (last attempt/success, next run,
+  last verification). On boot it catches up immediately when the last success is older than the
+  interval, instead of waiting for a full interval after a restart.
+- Every cycle re-verifies the newest `KEYGATE_BACKUP_VERIFY_COUNT` snapshots when due, and alerts on
+  `backup-stale` (no success within `KEYGATE_BACKUP_STALE_AFTER_HOURS`), `backup-verification-failed`,
+  `backup-capacity`, `backup-size-shrunk` and `backup-failure` through `KEYGATE_BACKUP_ALERT_WEBHOOK`.
+- `KEYGATE_BACKUP_IMMUTABLE_DIR` copies each finished backup and its sidecars read-only with
+  `COPYFILE_EXCL`. For S3 Object Lock/WORM targets, keep using `--upload-cmd`; the local immutable
+  copy is the fallback that host-level deletion cannot silently rewrite.
+- `KEYGATE_BACKUP_HEARTBEAT_URL` is pinged after each successful cycle for an external dead-man's
+  switch. `/healthz` and `/metrics` expose backup count, total bytes, free space, staleness and the
+  last verification result (`keygate_backup_verified`, `keygate_backup_stale`, ...).
+- `--encrypt` uses `KEYGATE_BACKUP_ENCRYPTION_KEY` (KG2, dedicated key) when set, otherwise the
+  passphrase (KG1). Rotation: set the new key and put the old one in
+  `KEYGATE_BACKUP_ENCRYPTION_KEY_PREVIOUS` until old archives are gone.
+- For asymmetric signatures, set `KEYGATE_BACKUP_SIGNING_PRIVATE_KEY` only where backups are made and
+  distribute `KEYGATE_BACKUP_SIGNING_PUBLIC_KEY` to restore hosts. `npm run backup:verify` then needs
+  only the public key; HMAC (`KEYGATE_BACKUP_SIGNING_KEY`) remains supported.
 
 ### Advanced operations
 

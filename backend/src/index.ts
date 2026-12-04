@@ -24,7 +24,16 @@ async function main() {
     CONFIG.backup.gfs.weekly,
     CONFIG.backup.gfs.monthly,
     CONFIG.backup.gfs.yearly,
-    CONFIG.backup.alertWebhook
+    CONFIG.backup.alertWebhook,
+    {
+      staleAfterHours: CONFIG.backup.staleAfterHours,
+      verifyIntervalHours: CONFIG.backup.verifyIntervalHours,
+      verifyCount: CONFIG.backup.verifyCount,
+      maxDirBytes: CONFIG.backup.maxDirBytes,
+      minFreeBytes: CONFIG.backup.minFreeBytes,
+      immutableDir: CONFIG.backup.immutableDir || undefined,
+      heartbeatUrl: CONFIG.backup.heartbeatUrl || undefined,
+    }
   );
   if (CONFIG.backup.intervalHours > 0) {
     console.log(`[Backup] Scheduled backups every ${CONFIG.backup.intervalHours}h, keeping ${CONFIG.backup.retentionCount} (max ${CONFIG.backup.retentionDays}d).`);

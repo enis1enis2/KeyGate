@@ -16,8 +16,11 @@ import {
   restoreDiff,
   rollbackDatabase,
   signBackup,
+  signBackupEd25519,
   verifyBackupSignature,
+  verifyBackupEd25519,
   assertBackupSignature,
+  encryptFileWithKey,
   materializeBackup,
   applyProfileMinimal,
   anonymizeBackup,
@@ -26,6 +29,8 @@ import {
   listBackups,
   pruneBackups,
   pruneByRetention,
+  planPruneBackups,
+  planByRetention,
   isServiceRunning,
   appendBackupJournal,
   lastBackupInfo,
@@ -41,6 +46,17 @@ const baseName = backupBaseName(dbPath);
 // Opt-in authenticity gate: when a signing key is configured, restores and verifies require a
 // matching `.sig`. Without a key the old behavior (metadata-only verification) is unchanged.
 const signingKey = process.env.KEYGATE_BACKUP_SIGNING_KEY || '';
+const signingPublicKey = process.env.KEYGATE_BACKUP_SIGNING_PUBLIC_KEY || '';
+const signingPrivateKey = process.env.KEYGATE_BACKUP_SIGNING_PRIVATE_KEY || '';
+const encryptionKey = process.env.KEYGATE_BACKUP_ENCRYPTION_KEY || '';
+const previousEncryptionKeys = (process.env.KEYGATE_BACKUP_ENCRYPTION_KEY_PREVIOUS || '')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean);
+
+function pem(value: string): string {
+  return value.replace(/\\n/g, '\n');
+}
 
 // Plaintext intermediates from --decrypt/--decompress live only for the duration of the process.
 const tempDirs: string[] = [];
@@ -57,7 +73,7 @@ function usage(): never {
   node dist/backup-cli.js restore <file> [--dry-run] [--blue-green] [--decrypt] [--decompress] [--ignore-manifest]
   node dist/backup-cli.js rollback [--ignore-manifest]
   node dist/backup-cli.js list [dir]
-  node dist/backup-cli.js prune [dir] [--keep N] [--days D] [--retention daily=N weekly=M]
+  node dist/backup-cli.js prune [dir] [--keep N] [--days D] [--retention daily=N weekly=M monthly=N yearly=N] [--dry-run]
   node dist/backup-cli.js diff <a> <b>
   node dist/backup-cli.js export <src> <dest> [--anonymize]
   node dist/backup-cli.js check-keys
@@ -89,7 +105,11 @@ function materialize(file: string, opts: { decrypt?: boolean; decompress?: boole
   // archive with a predictable `<file>.dec` name. The directory is removed on process exit.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'keygate-backup-'));
   tempDirs.push(tmpDir);
-  const out = materializeBackup(file, tmpDir, { ...opts, passphrase });
+  const out = materializeBackup(file, tmpDir, {
+    ...opts,
+    passphrase,
+    encryptionKeys: [encryptionKey, ...previousEncryptionKeys].filter(Boolean),
+  });
   // The sidecar describes the uncompressed snapshot; carry it across so the restore gate works.
   const archiveStem = file.endsWith('.enc') ? file.slice(0, -4) : file;
   const original = archiveStem.endsWith('.br') || archiveStem.endsWith('.gz')
@@ -126,10 +146,17 @@ try {
     if (compress) { const { compressFile } = await import('./db/backup.js'); finalFile = compressFile(finalFile); }
     if (hasFlag(rest, '--brotli')) { const { compressFileBrotli } = await import('./db/backup.js'); finalFile = compressFileBrotli(finalFile); }
     if (encrypt) {
-      const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
-      if (!pass) { console.error('KEYGATE_BACKUP_PASSPHRASE required for --encrypt'); process.exit(2); }
       const { encryptFile } = await import('./db/backup.js');
-      finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
+      if (encryptionKey) {
+        finalFile = encryptFileWithKey(finalFile, `${finalFile}.enc`, encryptionKey);
+      } else {
+        const pass = process.env.KEYGATE_BACKUP_PASSPHRASE;
+        if (!pass) {
+          console.error('KEYGATE_BACKUP_ENCRYPTION_KEY (or KEYGATE_BACKUP_PASSPHRASE) required for --encrypt');
+          process.exit(2);
+        }
+        finalFile = encryptFile(finalFile, `${finalFile}.enc`, pass);
+      }
     }
     if (uploadCmd) {
       const tokens = uploadCmd.split(/\s+/).filter(Boolean);
@@ -139,7 +166,14 @@ try {
       if (argv.length === 0) throw new Error('Empty --upload-cmd');
       execFileSync(argv[0], argv.slice(1), { stdio: 'inherit' });
     }
-    appendBackupJournal(dbPath, { action: 'backup', file: finalFile, profile, compress, encrypt });
+    appendBackupJournal(dbPath, {
+      action: 'backup',
+      file: finalFile,
+      profile,
+      compress,
+      encrypt,
+      encryptionKey: encrypt ? (encryptionKey ? 'dedicated' : 'passphrase') : null,
+    });
     console.log(
       finalFile === file
         ? `Backup written and verified: ${finalFile}`
@@ -152,7 +186,7 @@ try {
     const decompress = hasFlag(rest, '--decompress');
     // The `.sig` attests to the archive exactly as stored (possibly compressed/encrypted), so it
     // must be checked before any intermediate is produced.
-    assertBackupSignature(rawFile, signingKey);
+    assertBackupSignature(rawFile, signingKey, signingPublicKey ? pem(signingPublicKey) : undefined);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     const manifest = verifyBackupManifest(file, { requireManifest: hasFlag(rest, '--require-manifest') });
     if (!manifest.ok) {
@@ -198,7 +232,7 @@ try {
     const decrypt = hasFlag(rest, '--decrypt');
     const decompress = hasFlag(rest, '--decompress');
     const ignoreManifest = hasFlag(rest, '--ignore-manifest');
-    assertBackupSignature(rawFile, signingKey);
+    assertBackupSignature(rawFile, signingKey, signingPublicKey ? pem(signingPublicKey) : undefined);
     const file = (decrypt || decompress) ? materialize(rawFile, { decrypt, decompress }) : rawFile;
     if (hasFlag(rest, '--dry-run')) {
       const info = dryRunRestore(file, dbPath);
@@ -232,16 +266,31 @@ try {
     const keep = parseInt(optionValue(rest, '--keep') || '7', 10);
     const days = parseInt(optionValue(rest, '--days') || '30', 10);
     const retention = optionValue(rest, '--retention');
+    const dryRun = hasFlag(rest, '--dry-run');
     let removed: string[];
     if (retention) {
       const daily = parseInt((retention.match(/daily=(\d+)/) || [])[1] || '7', 10);
       const weekly = parseInt((retention.match(/weekly=(\d+)/) || [])[1] || '4', 10);
-      removed = pruneByRetention(dir, baseName, daily, weekly);
+      const monthly = parseInt((retention.match(/monthly=(\d+)/) || [])[1] || '0', 10);
+      const yearly = parseInt((retention.match(/yearly=(\d+)/) || [])[1] || '0', 10);
+      if (dryRun) {
+        console.log(JSON.stringify(planByRetention(dir, baseName, daily, weekly, monthly, yearly), null, 2));
+        removed = [];
+      } else {
+        removed = pruneByRetention(dir, baseName, daily, weekly, monthly, yearly);
+      }
+    } else if (dryRun) {
+      console.log(JSON.stringify(planPruneBackups(dir, baseName, keep, days), null, 2));
+      removed = [];
     } else {
       removed = pruneBackups(dir, baseName, keep, days);
     }
-    console.log(`Pruned ${removed.length} files`);
-    for (const r of removed) console.log(`  ${r}`);
+    if (dryRun) {
+      console.log('Dry run: no files removed.');
+    } else {
+      console.log(`Pruned ${removed.length} files`);
+      for (const r of removed) console.log(`  ${r}`);
+    }
   } else if (command === 'diff') {
     const a = rest[0]; const b = rest[1];
     if (!a || !b) usage();
@@ -280,16 +329,28 @@ try {
   } else if (command === 'sign') {
     const file = rest[0];
     if (!file) usage();
-    const key = process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY;
-    if (!key) { console.error('KEYGATE_BACKUP_SIGNING_KEY (or KEYGATE_MASTER_KEY) required'); process.exit(2); }
-    signBackup(file, key);
-    console.log(`Signed ${file}`);
+    if (signingPrivateKey) {
+      signBackupEd25519(file, pem(signingPrivateKey));
+      console.log(`Signed ${file} (ed25519)`);
+    } else {
+      const key = process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY;
+      if (!key) { console.error('KEYGATE_BACKUP_SIGNING_PRIVATE_KEY (or KEYGATE_BACKUP_SIGNING_KEY) required'); process.exit(2); }
+      signBackup(file, key);
+      console.log(`Signed ${file} (HMAC)`);
+    }
   } else if (command === 'verify-sig') {
     const file = rest[0];
     if (!file) usage();
-    const key = process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY;
-    if (!key) { console.error('KEYGATE_BACKUP_SIGNING_KEY (or KEYGATE_MASTER_KEY) required'); process.exit(2); }
-    const ok = verifyBackupSignature(file, key);
+    const ok = signingPublicKey
+      ? verifyBackupEd25519(file, pem(signingPublicKey))
+      : verifyBackupSignature(
+          file,
+          process.env.KEYGATE_BACKUP_SIGNING_KEY || process.env.KEYGATE_MASTER_KEY || ''
+        );
+    if (!signingPublicKey && !process.env.KEYGATE_BACKUP_SIGNING_KEY && !process.env.KEYGATE_MASTER_KEY) {
+      console.error('KEYGATE_BACKUP_SIGNING_PUBLIC_KEY (or KEYGATE_BACKUP_SIGNING_KEY) required');
+      process.exit(2);
+    }
     console.log(`Signature ${ok ? 'OK' : 'INVALID'}`);
     if (!ok) process.exit(1);
   } else {

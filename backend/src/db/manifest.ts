@@ -38,6 +38,8 @@ export interface ManifestVerifyOptions {
   acceptedKeyFingerprints?: string[];
   /** Return the result instead of throwing on a mismatch. */
   allowMismatch?: boolean;
+  /** Skip the master-key fingerprint check (periodic integrity verification of old backups). */
+  ignoreKeyFingerprint?: boolean;
 }
 
 function readAppVersion(): string {
@@ -163,7 +165,7 @@ export function verifyBackupManifest(
   }
 
   const accepted = options.acceptedKeyFingerprints ?? knownKeyFingerprints();
-  if (!manifest.keyFingerprint || !accepted.includes(manifest.keyFingerprint)) {
+  if (!options.ignoreKeyFingerprint && (!manifest.keyFingerprint || !accepted.includes(manifest.keyFingerprint))) {
     issues.push(
       `key fingerprint ${manifest.keyFingerprint ?? '(missing)'} does not match the configured master key; ` +
         'set KEYGATE_MASTER_KEY_PREVIOUS or restore with --ignore-manifest'

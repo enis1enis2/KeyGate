@@ -474,27 +474,48 @@ function removeBackupWithSidecars(dir: string, name: string): void {
   }
 }
 
-export function pruneBackups(dir: string, baseName: string, keepCount: number, keepDays: number): string[] {
+export interface PrunePlanEntry {
+  name: string;
+  mtimeMs: number;
+  keep: boolean;
+  /** `keep`, `expired`, `count`, `daily`, `weekly`, `monthly` or `yearly`. */
+  reason: string;
+}
+
+export function planPruneBackups(
+  dir: string,
+  baseName: string,
+  keepCount: number,
+  keepDays: number
+): PrunePlanEntry[] {
   if (!fs.existsSync(dir)) return [];
   const now = Date.now();
   const maxAgeMs = keepDays > 0 ? keepDays * 24 * 60 * 60 * 1000 : Infinity;
-  const files = fs.readdirSync(dir)
+  const entries: PrunePlanEntry[] = fs.readdirSync(dir)
     .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
-    .map((n) => ({ name: n, mtime: fs.statSync(path.join(dir, n)).mtimeMs }))
-    .sort((a, b) => a.mtime - b.mtime);
-  const removed: string[] = [];
-  for (const f of files) {
-    if (now - f.mtime > maxAgeMs) {
-      removeBackupWithSidecars(dir, f.name);
-      removed.push(f.name);
+    .map((name) => ({ name, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs, keep: true, reason: 'keep' }))
+    .sort((a, b) => a.mtimeMs - b.mtimeMs);
+  for (const entry of entries) {
+    if (now - entry.mtimeMs > maxAgeMs) {
+      entry.keep = false;
+      entry.reason = 'expired';
     }
   }
-  const remaining = files.filter((f) => !removed.includes(f.name));
+  const remaining = entries.filter((entry) => entry.keep);
   const excess = Math.max(0, remaining.length - keepCount);
-  for (let i = 0; i < excess; i++) {
-    const f = remaining[i]!;
-    removeBackupWithSidecars(dir, f.name);
-    removed.push(f.name);
+  for (let i = 0; i < excess; i += 1) {
+    remaining[i]!.keep = false;
+    remaining[i]!.reason = 'count';
+  }
+  return entries;
+}
+
+export function pruneBackups(dir: string, baseName: string, keepCount: number, keepDays: number): string[] {
+  const removed: string[] = [];
+  for (const entry of planPruneBackups(dir, baseName, keepCount, keepDays)) {
+    if (entry.keep) continue;
+    removeBackupWithSidecars(dir, entry.name);
+    removed.push(entry.name);
   }
   return removed;
 }
@@ -513,6 +534,53 @@ export function isoWeekKey(date: Date): string {
   return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
+export function planByRetention(
+  dir: string,
+  baseName: string,
+  keepDaily: number,
+  keepWeekly: number,
+  keepMonthly: number = 0,
+  keepYearly: number = 0
+): PrunePlanEntry[] {
+  // Every tier is an opt-in count, so 0 means "this tier is disabled", not "keep nothing".
+  // Without this guard an all-zero configuration would delete the backup that was just written.
+  if (keepDaily <= 0 && keepWeekly <= 0 && keepMonthly <= 0 && keepYearly <= 0) return [];
+  if (!fs.existsSync(dir)) return [];
+  const entries: PrunePlanEntry[] = fs.readdirSync(dir)
+    .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
+    .map((name) => ({ name, mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs, keep: false, reason: 'excess' }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const dailySlots = new Set<string>();
+  const weeklySlots = new Set<string>();
+  const monthlySlots = new Set<string>();
+  const yearlySlots = new Set<string>();
+  for (const entry of entries) {
+    const d = new Date(entry.mtimeMs);
+    const dayKey = d.toISOString().slice(0, 10);
+    const weekKey = isoWeekKey(d);
+    const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const yearKey = `${d.getUTCFullYear()}`;
+    if (dailySlots.size < keepDaily && !dailySlots.has(dayKey)) {
+      dailySlots.add(dayKey);
+      entry.keep = true;
+      entry.reason = 'daily';
+    } else if (weeklySlots.size < keepWeekly && !weeklySlots.has(weekKey)) {
+      weeklySlots.add(weekKey);
+      entry.keep = true;
+      entry.reason = 'weekly';
+    } else if (monthlySlots.size < keepMonthly && !monthlySlots.has(monthKey)) {
+      monthlySlots.add(monthKey);
+      entry.keep = true;
+      entry.reason = 'monthly';
+    } else if (yearlySlots.size < keepYearly && !yearlySlots.has(yearKey)) {
+      yearlySlots.add(yearKey);
+      entry.keep = true;
+      entry.reason = 'yearly';
+    }
+  }
+  return entries;
+}
+
 export function pruneByRetention(
   dir: string,
   baseName: string,
@@ -521,38 +589,14 @@ export function pruneByRetention(
   keepMonthly: number = 0,
   keepYearly: number = 0
 ): string[] {
-  // Every tier is an opt-in count, so 0 means "this tier is disabled", not "keep nothing".
-  // Without this guard an all-zero configuration would delete the backup that was just written.
-  if (keepDaily <= 0 && keepWeekly <= 0 && keepMonthly <= 0 && keepYearly <= 0) return [];
-  if (!fs.existsSync(dir)) return [];
-  const files = fs.readdirSync(dir)
-    .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
-    .map((n) => ({ name: n, mtime: fs.statSync(path.join(dir, n)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime);
   const removed: string[] = [];
-  const dailySlots = new Set<string>();
-  const weeklySlots = new Set<string>();
-  const monthlySlots = new Set<string>();
-  const yearlySlots = new Set<string>();
-  for (const f of files) {
-    const d = new Date(f.mtime);
-    const dayKey = d.toISOString().slice(0, 10);
-    const weekKey = isoWeekKey(d);
-    const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-    const yearKey = `${d.getUTCFullYear()}`;
-    let keep = false;
-    if (dailySlots.size < keepDaily && !dailySlots.has(dayKey)) { dailySlots.add(dayKey); keep = true; }
-    else if (weeklySlots.size < keepWeekly && !weeklySlots.has(weekKey)) { weeklySlots.add(weekKey); keep = true; }
-    else if (monthlySlots.size < keepMonthly && !monthlySlots.has(monthKey)) { monthlySlots.add(monthKey); keep = true; }
-    else if (yearlySlots.size < keepYearly && !yearlySlots.has(yearKey)) { yearlySlots.add(yearKey); keep = true; }
-    if (!keep) {
-      removeBackupWithSidecars(dir, f.name);
-      removed.push(f.name);
-    }
+  for (const entry of planByRetention(dir, baseName, keepDaily, keepWeekly, keepMonthly, keepYearly)) {
+    if (entry.keep) continue;
+    removeBackupWithSidecars(dir, entry.name);
+    removed.push(entry.name);
   }
   return removed;
 }
-
 
 export function diffBackups(a: string, b: string): Record<string, { a: number; b: number }> {
   const out: Record<string, { a: number; b: number }> = {};
@@ -712,9 +756,392 @@ export function backupJournalPath(dbPath: string): string {
   return path.join(path.dirname(dbPath), BACKUP_JOURNAL_NAME);
 }
 
+// ---------------------------------------------------------------------------
+// Backup operations: persisted scheduler state, verification, capacity
+// ---------------------------------------------------------------------------
+
+const BACKUP_STATE_NAME = 'backup-state.json';
+
+export interface BackupSchedulerState {
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastPath: string | null;
+  lastError: string | null;
+  lastVerifiedAt: string | null;
+  lastVerifyError: string | null;
+  lastStaleAlertAt: string | null;
+  lastCapacityAlertAt: string | null;
+  lastSizeAlertAt: string | null;
+  lastHeartbeatAt: string | null;
+  nextRunAt: string | null;
+}
+
+const EMPTY_BACKUP_STATE: BackupSchedulerState = {
+  lastAttemptAt: null,
+  lastSuccessAt: null,
+  lastPath: null,
+  lastError: null,
+  lastVerifiedAt: null,
+  lastVerifyError: null,
+  lastStaleAlertAt: null,
+  lastCapacityAlertAt: null,
+  lastSizeAlertAt: null,
+  lastHeartbeatAt: null,
+  nextRunAt: null,
+};
+
+export function backupStatePath(dbPath: string): string {
+  return path.join(path.dirname(dbPath), BACKUP_STATE_NAME);
+}
+
+export function readBackupState(dbPath: string): BackupSchedulerState {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(backupStatePath(dbPath), 'utf8')) as Partial<BackupSchedulerState>;
+    return { ...EMPTY_BACKUP_STATE, ...parsed };
+  } catch {
+    return { ...EMPTY_BACKUP_STATE };
+  }
+}
+
+export function writeBackupState(dbPath: string, state: BackupSchedulerState): void {
+  const target = backupStatePath(dbPath);
+  const tmp = `${target}.tmp-${process.pid}`;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, target);
+}
+
+export interface BackupDirStats {
+  count: number;
+  totalBytes: number;
+  newestPath: string | null;
+  newestSize: number | null;
+  freeBytes: number | null;
+}
+
+export function backupDirStats(dir: string, baseName = 'keygate'): BackupDirStats {
+  if (!fs.existsSync(dir)) return { count: 0, totalBytes: 0, newestPath: null, newestSize: null, freeBytes: null };
+  let count = 0;
+  let totalBytes = 0;
+  let newestPath: string | null = null;
+  let newestMtime = -1;
+  let newestSize: number | null = null;
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(`${baseName}.backup-`) || !name.endsWith('.sqlite')) continue;
+    const full = path.join(dir, name);
+    let st: fs.Stats;
+    try { st = fs.statSync(full); } catch { continue; }
+    count += 1;
+    totalBytes += st.size;
+    if (st.mtimeMs > newestMtime) { newestMtime = st.mtimeMs; newestPath = full; newestSize = st.size; }
+  }
+  let freeBytes: number | null = null;
+  try {
+    const fsStat = fs.statfsSync(dir);
+    freeBytes = Number(fsStat.bavail) * Number(fsStat.bsize);
+  } catch {
+    freeBytes = null;
+  }
+  return { count, totalBytes, newestPath, newestSize, freeBytes };
+}
+
+export interface BackupVerifySummary {
+  checked: number;
+  failed: number;
+  errors: string[];
+  files: string[];
+}
+
+/** Re-verifies the newest `count` snapshots: checksum/schema plus SQLite integrity and foreign keys. */
+export function verifyRecentBackups(dir: string, baseName: string, count: number): BackupVerifySummary {
+  const summary: BackupVerifySummary = { checked: 0, failed: 0, errors: [], files: [] };
+  if (!fs.existsSync(dir) || count <= 0) return summary;
+  const files = fs.readdirSync(dir)
+    .filter((n) => n.startsWith(`${baseName}.backup-`) && n.endsWith('.sqlite'))
+    .sort()
+    .reverse()
+    .slice(0, count);
+  for (const name of files) {
+    const file = path.join(dir, name);
+    summary.checked += 1;
+    summary.files.push(name);
+    const issues: string[] = [];
+    try {
+      const manifest = verifyBackupManifest(file, { ignoreKeyFingerprint: true });
+      if (!manifest.ok) issues.push(...manifest.issues);
+      const deep = deepVerify(file);
+      if (!deep.ok) {
+        issues.push(`integrity=${deep.integrity}`);
+        issues.push(...deep.foreignKeyErrors, ...deep.invariantErrors);
+      }
+    } catch (err) {
+      issues.push(err instanceof Error ? err.message : String(err));
+    }
+    if (issues.length > 0) {
+      summary.failed += 1;
+      summary.errors.push(`${name}: ${issues.join('; ')}`);
+    }
+  }
+  return summary;
+}
+
+/** Copies a finished backup and its sidecars to an append-only target with read-only permissions. */
+export function copyBackupImmutable(file: string, dir: string): string {
+  const dest = path.join(dir, path.basename(file));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(file, dest, fs.constants.COPYFILE_EXCL);
+  for (const suffix of ['.manifest.json', '.sig']) {
+    const sidecar = `${file}${suffix}`;
+    if (fs.existsSync(sidecar)) {
+      const out = `${dest}${suffix}`;
+      fs.copyFileSync(sidecar, out, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(out, 0o444);
+    }
+  }
+  fs.chmodSync(dest, 0o444);
+  return dest;
+}
+
+export interface BackupOpsStatus {
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  lastVerifiedAt: string | null;
+  lastVerifyError: string | null;
+  nextRunAt: string | null;
+  lastHeartbeatAt: string | null;
+  count: number;
+  totalBytes: number;
+  newestSize: number | null;
+  freeBytes: number | null;
+  ageSeconds: number | null;
+  stale: boolean;
+  schedulerRunning: boolean;
+}
+
+export function getBackupOpsStatus(
+  dbPath: string,
+  options: { staleAfterHours?: number } = {}
+): BackupOpsStatus {
+  const dir = defaultBackupDir(dbPath);
+  const base = backupBaseName(dbPath);
+  const state = readBackupState(dbPath);
+  const stats = backupDirStats(dir, base);
+  const info = lastBackupInfo(dir, base);
+  const staleAfterHours = options.staleAfterHours ?? 48;
+  const ageSeconds = info.ageMs === null ? null : Math.floor(info.ageMs / 1000);
+  const lastSuccessMs = state.lastSuccessAt ? Date.parse(state.lastSuccessAt) : NaN;
+  const successAgeMs = Number.isFinite(lastSuccessMs) ? Date.now() - lastSuccessMs : null;
+  const stale =
+    staleAfterHours > 0 &&
+    (successAgeMs === null || successAgeMs > staleAfterHours * 3_600_000);
+  return {
+    lastAttemptAt: state.lastAttemptAt,
+    lastSuccessAt: state.lastSuccessAt,
+    lastError: state.lastError,
+    lastVerifiedAt: state.lastVerifiedAt,
+    lastVerifyError: state.lastVerifyError,
+    nextRunAt: state.nextRunAt,
+    lastHeartbeatAt: state.lastHeartbeatAt,
+    count: stats.count,
+    totalBytes: stats.totalBytes,
+    newestSize: stats.newestSize,
+    freeBytes: stats.freeBytes,
+    ageSeconds,
+    stale,
+    schedulerRunning: schedulerHandle !== null,
+  };
+}
+
+async function postBackupEvent(url: string, event: Record<string, unknown>): Promise<void> {
+  if (!url) return;
+  await notifyBackupFailure(url, event);
+}
+
 // In-process scheduler state
-let schedulerHandle: ReturnType<typeof setInterval> | null = null;
+let schedulerHandle: ReturnType<typeof setTimeout> | null = null;
+let schedulerStopped = false;
+let schedulerConfig: BackupSchedulerConfig | null = null;
 let lastScheduledBackup: { at: string; path: string | null; error: string | null } = { at: '', path: null, error: null };
+
+export interface BackupSchedulerOptions {
+  /** Alert when no backup has succeeded for this many hours (0 disables). */
+  staleAfterHours?: number;
+  /** Re-verify the newest backups every N hours (0 disables). */
+  verifyIntervalHours?: number;
+  verifyCount?: number;
+  /** Alert when the backup directory exceeds this size (0 disables). */
+  maxDirBytes?: number;
+  /** Alert when free space is below this (or below twice the newest backup). */
+  minFreeBytes?: number;
+  /** Append-only/offsite target: each successful backup is copied there read-only. */
+  immutableDir?: string;
+  /** External dead-man's-switch URL pinged after every successful cycle. */
+  heartbeatUrl?: string;
+}
+
+interface BackupSchedulerConfig {
+  dbPath: string;
+  intervalMs: number;
+  keepCount: number;
+  keepDays: number;
+  keepDaily: number;
+  keepWeekly: number;
+  keepMonthly: number;
+  keepYearly: number;
+  alertWebhook: string;
+  options: BackupSchedulerOptions;
+}
+
+function alertDue(last: string | null, now: number, windowMs = 24 * 60 * 60 * 1000): boolean {
+  return !last || !Number.isFinite(Date.parse(last)) || now - Date.parse(last) >= windowMs;
+}
+
+async function maybeVerifyBackups(
+  config: BackupSchedulerConfig,
+  state: BackupSchedulerState,
+  now: number
+): Promise<void> {
+  const options = config.options;
+  const intervalHours = options.verifyIntervalHours ?? 0;
+  if (intervalHours <= 0) return;
+  const last = state.lastVerifiedAt ? Date.parse(state.lastVerifiedAt) : NaN;
+  if (Number.isFinite(last) && now - last < intervalHours * 3_600_000) return;
+
+  const dir = defaultBackupDir(config.dbPath);
+  const base = backupBaseName(config.dbPath);
+  const summary = verifyRecentBackups(dir, base, options.verifyCount ?? 3);
+  if (summary.checked === 0) return;
+  state.lastVerifiedAt = new Date(now).toISOString();
+  state.lastVerifyError = summary.failed > 0 ? summary.errors.join('; ') : null;
+  appendBackupJournal(config.dbPath, {
+    action: summary.failed > 0 ? 'verification-failed' : 'verification',
+    checked: summary.checked,
+    failed: summary.failed,
+    errors: summary.errors,
+  });
+  if (summary.failed > 0) {
+    console.error(`[Backup] Verification failed for ${summary.failed}/${summary.checked} backups: ${summary.errors.join('; ')}`);
+    await postBackupEvent(config.alertWebhook, {
+      event: 'backup-verification-failed',
+      checked: summary.checked,
+      failed: summary.failed,
+      errors: summary.errors,
+    });
+  }
+}
+
+async function maybeCapacityAlert(
+  config: BackupSchedulerConfig,
+  state: BackupSchedulerState,
+  previousSize: number | null,
+  now: number
+): Promise<void> {
+  const options = config.options;
+  const dir = defaultBackupDir(config.dbPath);
+  const stats = backupDirStats(dir, backupBaseName(config.dbPath));
+  const issues: string[] = [];
+  if ((options.maxDirBytes ?? 0) > 0 && stats.totalBytes > options.maxDirBytes!) {
+    issues.push(`backup directory is ${stats.totalBytes} bytes (limit ${options.maxDirBytes})`);
+  }
+  const requiredFree = Math.max(options.minFreeBytes ?? 0, (stats.newestSize ?? 0) * 2);
+  if (stats.freeBytes !== null && requiredFree > 0 && stats.freeBytes < requiredFree) {
+    issues.push(`free space ${stats.freeBytes} bytes is below the ${requiredFree}-byte reserve`);
+  }
+  if (issues.length > 0 && alertDue(state.lastCapacityAlertAt, now)) {
+    state.lastCapacityAlertAt = new Date(now).toISOString();
+    console.error(`[Backup] Capacity warning: ${issues.join('; ')}`);
+    await postBackupEvent(config.alertWebhook, { event: 'backup-capacity', issues });
+  }
+
+  const newest = stats.newestSize;
+  if (
+    previousSize !== null &&
+    previousSize > 64 * 1024 &&
+    newest !== null &&
+    newest < previousSize * 0.5 &&
+    alertDue(state.lastSizeAlertAt, now)
+  ) {
+    state.lastSizeAlertAt = new Date(now).toISOString();
+    console.error(`[Backup] Newest backup shrank from ${previousSize} to ${newest} bytes`);
+    await postBackupEvent(config.alertWebhook, {
+      event: 'backup-size-shrunk',
+      previousSize,
+      newestSize: newest,
+    });
+  }
+}
+
+async function runScheduledBackup(config: BackupSchedulerConfig): Promise<void> {
+  const { dbPath, options, alertWebhook } = config;
+  const dir = defaultBackupDir(dbPath);
+  const base = backupBaseName(dbPath);
+  const state = readBackupState(dbPath);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  state.lastAttemptAt = nowIso;
+  const previousSize = lastBackupSize(dir, base);
+
+  try {
+    const file = backupDatabase(dbPath, dir);
+    pruneBackups(dir, base, config.keepCount, config.keepDays);
+    pruneByRetention(dir, base, config.keepDaily, config.keepWeekly, config.keepMonthly, config.keepYearly);
+    const immutable = options.immutableDir ? copyBackupImmutable(file, options.immutableDir) : null;
+    state.lastSuccessAt = nowIso;
+    state.lastPath = file;
+    state.lastError = null;
+    lastScheduledBackup = { at: nowIso, path: file, error: null };
+    appendBackupJournal(dbPath, { action: 'scheduled-backup', file, immutable });
+    if (immutable) appendBackupJournal(dbPath, { action: 'immutable-copy', file: immutable });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    state.lastError = msg;
+    lastScheduledBackup = { at: nowIso, path: null, error: msg };
+    appendBackupJournal(dbPath, { action: 'scheduled-backup-failed', error: msg });
+    console.error(`[Backup] Scheduled backup failed: ${msg}`);
+    await postBackupEvent(alertWebhook, { event: 'backup-failure', error: msg });
+  }
+
+  await maybeCapacityAlert(config, state, previousSize, now);
+  await maybeVerifyBackups(config, state, now);
+
+  const staleAfterHours = options.staleAfterHours ?? 48;
+  if (staleAfterHours > 0) {
+    const lastSuccessMs = state.lastSuccessAt ? Date.parse(state.lastSuccessAt) : NaN;
+    const stale = !Number.isFinite(lastSuccessMs) || now - lastSuccessMs > staleAfterHours * 3_600_000;
+    if (stale && alertDue(state.lastStaleAlertAt, now)) {
+      state.lastStaleAlertAt = nowIso;
+      console.error(`[Backup] No successful backup within ${staleAfterHours}h`);
+      await postBackupEvent(alertWebhook, {
+        event: 'backup-stale',
+        lastSuccessAt: state.lastSuccessAt,
+        thresholdHours: staleAfterHours,
+      });
+    }
+  }
+
+  if (state.lastError === null && options.heartbeatUrl) {
+    await postBackupEvent(options.heartbeatUrl, { event: 'backup-heartbeat', at: nowIso, path: state.lastPath });
+    state.lastHeartbeatAt = nowIso;
+  }
+
+  writeBackupState(dbPath, state);
+}
+
+function scheduleNextBackup(config: BackupSchedulerConfig): void {
+  if (schedulerStopped || !schedulerConfig) return;
+  const state = readBackupState(config.dbPath);
+  const lastSuccess = state.lastSuccessAt ? Date.parse(state.lastSuccessAt) : NaN;
+  const delay = Number.isFinite(lastSuccess)
+    ? Math.max(0, lastSuccess + config.intervalMs - Date.now())
+    : 0;
+  state.nextRunAt = new Date(Date.now() + delay).toISOString();
+  writeBackupState(config.dbPath, state);
+  schedulerHandle = setTimeout(() => {
+    schedulerHandle = null;
+    void runScheduledBackup(config).finally(() => scheduleNextBackup(config));
+  }, delay);
+}
 
 export function startBackupScheduler(
   dbPath: string,
@@ -725,39 +1152,46 @@ export function startBackupScheduler(
   keepWeekly: number = 0,
   keepMonthly: number = 0,
   keepYearly: number = 0,
-  alertWebhook: string = ''
+  alertWebhook: string = '',
+  options: BackupSchedulerOptions = {}
 ): void {
-  if (schedulerHandle) return;
-  if (!intervalHours || intervalHours <= 0) return;
-  const ms = intervalHours * 60 * 60 * 1000;
-  const run = () => {
-    try {
-      const dir = defaultBackupDir(dbPath);
-      const base = backupBaseName(dbPath);
-      const file = backupDatabase(dbPath, dir);
-      pruneBackups(dir, base, keepCount, keepDays);
-      pruneByRetention(dir, base, keepDaily, keepWeekly, keepMonthly, keepYearly);
-      appendBackupJournal(dbPath, { action: 'scheduled-backup', file });
-      lastScheduledBackup = { at: new Date().toISOString(), path: file, error: null };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      lastScheduledBackup = { at: new Date().toISOString(), path: null, error: msg };
-      appendBackupJournal(dbPath, { action: 'scheduled-backup-failed', error: msg });
-      if (alertWebhook) void notifyBackupFailure(alertWebhook, { error: msg });
-    }
+  if (schedulerHandle || intervalHours <= 0) return;
+  schedulerStopped = false;
+  schedulerConfig = {
+    dbPath,
+    intervalMs: intervalHours * 60 * 60 * 1000,
+    keepCount,
+    keepDays,
+    keepDaily,
+    keepWeekly,
+    keepMonthly,
+    keepYearly,
+    alertWebhook,
+    options,
   };
-  // initial delay: run after one interval
-  schedulerHandle = setInterval(run, ms);
+  // Catch up after downtime: run immediately when the persisted last success is older than the
+  // interval (or when there is no state yet), then schedule from the actual success time.
+  scheduleNextBackup(schedulerConfig);
 }
 
 export function stopBackupScheduler(): void {
-  if (schedulerHandle) { clearInterval(schedulerHandle); schedulerHandle = null; }
+  const dbPath = schedulerConfig?.dbPath;
+  schedulerStopped = true;
+  schedulerConfig = null;
+  if (schedulerHandle) { clearTimeout(schedulerHandle); schedulerHandle = null; }
+  if (dbPath) {
+    // Keep the persisted success/verification history, but no run is pending after shutdown.
+    try {
+      const state = readBackupState(dbPath);
+      state.nextRunAt = null;
+      writeBackupState(dbPath, state);
+    } catch { /* best-effort */ }
+  }
 }
 
 export function getLastScheduledBackup(): { at: string; path: string | null; error: string | null } {
   return lastScheduledBackup;
 }
-
 
 // ---------------------------------------------------------------------------
 // Further backup/ops features
@@ -785,7 +1219,7 @@ export function decompressFileBrotli(src: string, dest?: string): string {
 export function materializeBackup(
   file: string,
   workDir: string,
-  opts: { decrypt?: boolean; decompress?: boolean; passphrase?: string }
+  opts: { decrypt?: boolean; decompress?: boolean; passphrase?: string; encryptionKeys?: string[] }
 ): string {
   let current = file;
   const archiveStem = file.endsWith('.enc') ? file.slice(0, -4) : file;
@@ -796,9 +1230,18 @@ export function materializeBackup(
       : null;
 
   if (opts.decrypt) {
-    if (!opts.passphrase) throw new Error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt');
     const out = path.join(workDir, 'snapshot.decrypted');
-    decryptFile(current, out, opts.passphrase);
+    const format = encryptedBackupFormat(current);
+    if (format === 'KG2') {
+      const keys = (opts.encryptionKeys ?? []).filter(Boolean);
+      if (keys.length === 0) {
+        throw new Error('KEYGATE_BACKUP_ENCRYPTION_KEY required to decrypt this backup');
+      }
+      decryptFileWithKeys(current, out, keys);
+    } else {
+      if (!opts.passphrase) throw new Error('KEYGATE_BACKUP_PASSPHRASE required for --decrypt');
+      decryptFile(current, out, opts.passphrase);
+    }
     fs.chmodSync(out, 0o600);
     current = out;
   }
@@ -833,6 +1276,99 @@ export function signBackup(file: string, key: string): string {
   return `${file}.sig`;
 }
 
+export function signBackupEd25519(file: string, privateKeyPem: string): string {
+  const signature = crypto.sign(null, fs.readFileSync(file), crypto.createPrivateKey(privateKeyPem));
+  const sigPath = `${file}.sig`;
+  fs.writeFileSync(sigPath, `ed25519:${signature.toString('base64')}`);
+  return sigPath;
+}
+
+/**
+ * Verifies an Ed25519 `.sig`. Only the public key is needed, so a compromised restore host
+ * cannot forge a "valid" archive the way it can with a symmetric HMAC key.
+ */
+export function verifyBackupEd25519(file: string, publicKeyPem: string): boolean {
+  const sigPath = `${file}.sig`;
+  if (!fs.existsSync(sigPath)) return false;
+  const raw = fs.readFileSync(sigPath, 'utf8').trim();
+  if (!raw.startsWith('ed25519:')) return false;
+  const signature = Buffer.from(raw.slice('ed25519:'.length), 'base64');
+  try {
+    return crypto.verify(null, fs.readFileSync(file), crypto.createPublicKey(publicKeyPem), signature);
+  } catch {
+    return false;
+  }
+}
+
+function deriveBackupEncryptionKey(secret: string): Buffer {
+  return Buffer.from(
+    crypto.hkdfSync('sha256', Buffer.from(secret), Buffer.from('keygate-backup'), Buffer.from('encryption-v1'), 32)
+  );
+}
+
+function backupKeyId(key: Buffer): Buffer {
+  return crypto.createHash('sha256').update(key).digest().subarray(0, 8);
+}
+
+/**
+ * KG2 envelope: a dedicated backup key, independent of the master key that runs the gateway.
+ * Header is `KG2` + 8-byte key id + 12-byte IV + 16-byte GCM tag + ciphertext.
+ */
+export function encryptFileWithKey(src: string, dest: string, secret: string): string {
+  const key = deriveBackupEncryptionKey(secret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(fs.readFileSync(src)), cipher.final()]);
+  const out = Buffer.concat([Buffer.from('KG2', 'ascii'), backupKeyId(key), iv, cipher.getAuthTag(), enc]);
+  fs.writeFileSync(dest, out, { mode: 0o600 });
+  return dest;
+}
+
+export function decryptFileWithKey(src: string, dest: string, secret: string): string {
+  const key = deriveBackupEncryptionKey(secret);
+  const buf = fs.readFileSync(src);
+  if (buf.slice(0, 3).toString('ascii') !== 'KG2') throw new Error('Not a KeyGate KG2 encrypted backup');
+  if (!crypto.timingSafeEqual(buf.slice(3, 11), backupKeyId(key))) {
+    throw new Error('Backup was encrypted with a different backup key');
+  }
+  const iv = buf.slice(11, 23);
+  const tag = buf.slice(23, 39);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const plain = Buffer.concat([decipher.update(buf.slice(39)), decipher.final()]);
+  fs.writeFileSync(dest, plain, { mode: 0o600 });
+  return dest;
+}
+
+/** Tries the current key and any previous keys, so a rotation does not strand existing backups. */
+export function decryptFileWithKeys(src: string, dest: string, secrets: string[]): string {
+  let lastError: unknown = null;
+  for (const secret of secrets.filter(Boolean)) {
+    try {
+      return decryptFileWithKey(src, dest, secret);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('No matching backup encryption key');
+}
+
+export function encryptedBackupFormat(file: string): 'KG1' | 'KG2' | null {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const head = Buffer.alloc(3);
+      fs.readSync(fd, head, 0, 3, 0);
+      const magic = head.toString('ascii');
+      return magic === 'KG1' || magic === 'KG2' ? magic : null;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 export function verifyBackupSignature(file: string, key: string): boolean {
   const sigPath = `${file}.sig`;
   if (!fs.existsSync(sigPath)) return false;
@@ -846,11 +1382,27 @@ export function verifyBackupSignature(file: string, key: string): boolean {
 }
 
 /**
- * Enforces HMAC attestation when a signing key is configured. A missing, malformed or mismatched
- * `.sig` is a hard failure: otherwise an attacker who can replace the backup file could present
- * an unsigned archive and silently bypass the integrity check.
+ * Enforces attestation when a signing key is configured. An Ed25519 signature is verified with the
+ * public key; anything else falls back to the HMAC key. A missing, malformed or mismatched `.sig`
+ * is a hard failure, otherwise an attacker could present an unsigned archive.
  */
-export function assertBackupSignature(file: string, key: string | undefined): void {
+export function assertBackupSignature(
+  file: string,
+  key: string | undefined,
+  publicKey?: string
+): void {
+  const sigPath = `${file}.sig`;
+  let sigText = '';
+  try { sigText = fs.readFileSync(sigPath, 'utf8').trim(); } catch { sigText = ''; }
+  if (sigText.startsWith('ed25519:')) {
+    if (!publicKey || !verifyBackupEd25519(file, publicKey)) {
+      throw new Error(
+        `Backup Ed25519 signature is missing or invalid for ${path.basename(file)} ` +
+          '(set KEYGATE_BACKUP_SIGNING_PUBLIC_KEY)'
+      );
+    }
+    return;
+  }
   if (!key) return;
   if (!verifyBackupSignature(file, key)) {
     throw new Error(
