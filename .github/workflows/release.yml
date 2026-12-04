@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.workflow_run.head_sha }}
+  # One release at a time: two overlapping CI runs must not choose the same next tag.
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -24,9 +25,14 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
+    # Manual approval gate; configure required reviewers on this environment.
+    environment: release
     permissions:
       contents: write
+      packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +90,82 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "releasing $next (previous: ${latest:-none}, latest target: ${latest_target:-none})"
 
+      - name: Build release assets
+        if: steps.version.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="keygate-${TAG}/" -o "dist/keygate-${TAG}.tar.gz" HEAD
+
+      - name: Generate SBOM
+        if: steps.version.outputs.skip != 'true'
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.20.0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/keygate-${{ steps.version.outputs.tag }}.spdx.json
+          upload-artifact: false
+          dependency-snapshot: false
+
+      - name: Checksums and blob signature
+        if: steps.version.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum "keygate-${TAG}.tar.gz" "keygate-${TAG}.spdx.json" > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+        if: steps.version.outputs.skip != 'true'
+
+      - name: Sign release tarball (keyless)
+        if: steps.version.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes \
+            --output-signature "dist/keygate-${TAG}.tar.gz.sig" \
+            --output-certificate "dist/keygate-${TAG}.tar.gz.pem" \
+            "dist/keygate-${TAG}.tar.gz"
+
+      - name: Attest release provenance
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/keygate-${{ steps.version.outputs.tag }}.tar.gz
+
+      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        if: steps.version.outputs.skip != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        if: steps.version.outputs.skip != 'true'
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/keygate:${{ steps.version.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/keygate:latest
+          provenance: true
+          sbom: true
+
+      - name: Sign container image (keyless)
+        if: steps.version.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/keygate:${TAG}"
+
       - name: Create release
         if: steps.version.outputs.skip != 'true'
         env:
@@ -97,4 +179,9 @@ jobs:
             --repo "$REPO" \
             --target "$HEAD_SHA" \
             --title "KeyGate $TAG" \
-            --generate-notes
+            --generate-notes \
+            "dist/keygate-${TAG}.tar.gz" \
+            "dist/keygate-${TAG}.spdx.json" \
+            "dist/keygate-${TAG}.tar.gz.sig" \
+            "dist/keygate-${TAG}.tar.gz.pem" \
+            "dist/SHA256SUMS"
