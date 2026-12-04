@@ -281,7 +281,7 @@ node dist/backup-cli.js check-keys
 - WAL checkpoint / PITR prep: `node dist/backup-cli.js checkpoint`.
 - Restore impact preview: `node dist/backup-cli.js restore-diff <backup>` shows per-table row deltas.
 - Integrity attestation: `node dist/backup-cli.js sign <file>` / `verify-sig <file>` (HMAC-SHA256).
-- Auto-snapshot before destructive admin actions: `snapshotBeforeDestructive()` (also runs before migrations).
+- Auto-snapshot before destructive admin actions: provider, alias and gateway-key deletes, plus `npm run reencrypt`, take a rollback snapshot first (`snapshotBeforeDestructive()`; migrations use the same mechanism).
 - Alerting: set `KEYGATE_BACKUP_ALERT_WEBHOOK` to POST a JSON payload on scheduled-backup failure.
 - GFS retention: `KEYGATE_BACKUP_GFS_DAILY/WEEKLY/MONTHLY/YEARLY` drive the scheduled prune.
 - Capacity metric: `keygate_last_backup_size_bytes` on `/metrics`, `lastBackupSizeBytes` on `/healthz`.

@@ -7,6 +7,7 @@ import { TemplateMapper } from '../engine/mapper.js';
 import { PROVIDER_PRESETS, buildProviderSpec, getPreset, scanProviderBase, validatedProbeUrl } from '../engine/quick-add.js';
 import { CONFIG } from '../config.js';
 import { encryptSecret, maskKey } from '../crypto.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import type { ProviderSpec, OpenAIChatRequest, OpenAIChatResponse } from '../types/index.js';
 import { errorMessage } from '../errors.js';
 import { idParams, trimmedString } from './schemas.js';
@@ -83,6 +84,9 @@ export const providersRoutes: FastifyPluginAsync = async (fastify) => {
   // Delete provider
   fastify.delete('/api/providers/:id', { schema: { params: idParams } }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (!ProviderRepo.getById(id)) return reply.send({ success: false });
+    // A provider delete also removes its upstream keys; keep a rollback point first.
+    snapshotBeforeDestructive(CONFIG.dbPath);
     const deleted = ProviderRepo.delete(id);
     return reply.send({ success: deleted });
   });

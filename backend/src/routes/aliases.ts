@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync } from 'fastify';
 import crypto from 'crypto';
+import { CONFIG } from '../config.js';
 import { ModelAliasRepo } from '../db/index.js';
+import { snapshotBeforeDestructive } from '../db/backup.js';
 import type { TargetConfig, RoutingStrategy, EndpointKind } from '../types/index.js';
 import { idParams, nonNegativeInteger, nonNegativeNumber, trimmedString } from './schemas.js';
 
@@ -169,6 +171,9 @@ export const aliasesRoutes: FastifyPluginAsync = async (fastify) => {
   // Delete alias
   fastify.delete('/api/aliases/:id', { schema: { params: idParams } }, async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (!ModelAliasRepo.getById(id)) return reply.send({ success: false });
+    // Keep a rollback point before the routing configuration is removed.
+    snapshotBeforeDestructive(CONFIG.dbPath);
     const deleted = ModelAliasRepo.delete(id);
     return reply.send({ success: deleted });
   });
