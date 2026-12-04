@@ -19,6 +19,7 @@ export function recordAdminAction(request: FastifyRequest, statusCode: number): 
   try {
     AdminAuditRepo.record({
       actor: request.adminActor ?? 'unauthenticated',
+      adminTokenId: request.adminTokenId,
       method: request.method.toUpperCase(),
       // The normalized pathname is what the router actually served, so `/%61pi/keys` is recorded
       // as `/api/keys` rather than as an obfuscated string nobody can grep for.

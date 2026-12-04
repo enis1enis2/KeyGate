@@ -2,7 +2,7 @@ import type { Database } from 'better-sqlite3';
 
 // Version stamped into `PRAGMA user_version`. Bump it whenever schema.ts or the statements below
 // change, so the next start snapshots an existing database before touching it.
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 interface ColumnInfo {
   name: string;
@@ -43,6 +43,10 @@ export function runMigrations(db: Database): void {
   // rows still using a retired key. Old rows default to version 1, the only generation that
   // existed before this column was introduced.
   ensureColumn(db, 'api_keys', 'key_version', 'INTEGER NOT NULL DEFAULT 1');
+
+  // Non-repudiation: an actor name is not a credential. Record which managed token id made a
+  // management request so a rotated/re-issued identity stays distinct in the audit trail.
+  ensureColumn(db, 'admin_audit', 'admin_token_id', 'TEXT');
 
   // Lookup indexes for the queries the console and repos actually run. CREATE INDEX IF NOT
   // EXISTS is repeated here (as well as in schema.ts) so databases created before the index

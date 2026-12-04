@@ -63,18 +63,22 @@ weeks away from being defensible as a shared or internet-facing service.
 |---|---:|---|
 | Security (design) | 6.5 | Sound primitives and boundaries; undermined by the passthrough scope bypass, placeholder secrets, and stale crypto deps. |
 | Authorization / multi-tenancy | 4.5 | Pool scoping works on `/v1/chat`, `/v1/embeddings`, `/v1/models`; it does **not** apply to `/v1/passthrough`. |
-| Correctness | 7.5 | 196 backend tests, careful failover/hedging logic; a few dead-code and type-coercion defects. |
+| Correctness | 7.5 | 234 backend tests, careful failover/hedging logic; a few dead-code and type-coercion defects. |
 | API & interface design | 6.0 | Consistent OpenAI envelope on the happy path; no schema validation, two error shapes, no machine-readable contract. |
 | Data layer | 7.5 | WAL + `foreign_keys=ON`, parameterised queries, retention cron; schema split across two files, two missing indexes. |
-| Test suite | 4.5 | Excellent engine coverage; 79 frontend tests, coverage ratchets in both workspaces; E2E exists but is not in CI. |
+| Test suite | 4.5 | Excellent engine coverage; 123 frontend tests, coverage ratchets in both workspaces; Playwright E2E now runs in CI. |
 | Frontend / UX | 6.0 | Clean, responsive, sensible state flow; polling and error handling are rough. |
 | Accessibility (WCAG 2.2 AA) | 5.5 | Measured: 3 critical unnamed selects, non-dialog modals, 16 px targets, forced-colors contrast. |
-| Performance | 6.5 | Fast cold load (98 kB gz JS); per-request template compilation and 60 req/min/idle-tab polling. |
+| Performance | 6.5 | Fast cold load (116 kB gz JS); per-request template compilation and 60 req/min/idle-tab polling. |
 | Observability | 5.0 | Structured logs + Prometheus + trace IDs; no latency histogram, no failover/retry counters. |
-| CI/CD & operations | 5.5 | Lint/typecheck/build/test on every PR; no audit, no coverage gate, no container build, no frontend tests. |
-| Containers | 5.0 | Multi-stage and non-root-capable, but runs as root with `python3 make g++` and no `.dockerignore`. |
-| Documentation | 6.5 | Unusually complete (`DECISIONS.md`, `BLOCKERS.md`, `docs/`); stale test counts and no OpenAPI contract. |
+| CI/CD & operations | 5.5 | Lint/typecheck/build/test/audit, coverage gates, container build and Playwright E2E on every PR. |
+| Containers | 5.0 | Multi-stage, non-root runtime (`USER node`) and `.dockerignore`; build toolchain stays in builder stages. |
+| Documentation | 6.5 | Unusually complete (`DECISIONS.md`, `BLOCKERS.md`, `docs/`); test counts refreshed, still no OpenAPI contract. |
 | **Overall** | **6.0** | Production-ready foundation; not yet production-safe for hostile or multi-tenant traffic. |
+
+The scores above are the original audit-time assessment; the factual counts and tooling
+descriptions have been refreshed to the current tree. Current verification and open findings are in
+§13.
 
 ---
 
@@ -1304,7 +1308,7 @@ R-1 was found.
 
 | Area | At `0b9efbe` | At `9a0918c` (after this re-audit) |
 |---|---|---|
-| Backend tests | 82 | **225 passed** (24 files), coverage 64.13 / 55.00 / 73.78 / 66.29 |
+| Backend tests | 82 | **234 passed** (24 files), coverage 64.07 / 54.58 / 74.29 / 66.39 |
 | Frontend tests | 0 | **123 passed** (19 files), coverage 72.06 / 63.98 / 60.35 / 74.82 |
 | `npm audit` (both workspaces) | 8 advisories, incl. critical | **0 vulnerabilities** |
 | Dependabot open (GitHub) | 29 open | **3 open → all patched in this change** (#31, #32, #33) |
@@ -1390,11 +1394,11 @@ The reference-repository workflow it supported is unchanged; the repositories ar
 |---|---|---|
 | Backend types | `backend/npm run typecheck` | pass (`tsc --noEmit` + test project) |
 | Backend lint | `backend/npm run lint` | pass (`oxlint src tests`) |
-| Backend tests | `backend/npm run test:coverage` | **225 passed**, 24 files, 64.13 / 55.00 / 73.78 / 66.29 |
+| Backend tests | `backend/npm run test:coverage` | **234 passed**, 24 files, 64.07 / 54.58 / 74.29 / 66.39 |
 | Backend build | `backend/npm run build` | pass |
 | Backend audit | `backend/npm audit --audit-level=high` | **0 vulnerabilities** |
 | Frontend lint | `frontend/npm run lint` | pass |
-| Frontend build | `frontend/npm run build` | pass, `index-BkNs31UU.js` 418.55 kB (112.84 kB gzip), CSS 52.21 kB (9.19 kB gzip) |
+| Frontend build | `frontend/npm run build` | pass, `index-DmyVAUCT.js` 437.74 kB (116.01 kB gzip), CSS 53.45 kB (9.41 kB gzip) |
 | Frontend tests | `frontend/npm run test:coverage` | **123 passed**, 19 files, 72.06 / 63.98 / 60.35 / 74.82 |
 | Home Assistant | `python -m compileall homeassistant/custom_components/keygate` | pass |
 | XERJ residue | `Get-Command xerj`, disk, `PATH`, registry, repo grep | none |
@@ -1409,9 +1413,271 @@ The reference-repository workflow it supported is unchanged; the repositories ar
   it does not stop DNS rebinding on its own; redirects are not followed by the passthrough, the
   quick-add probe or the provider test runner, and the chat proxy/router validate every redirect hop
   against the policy.
-- **Frontend coverage** stays low (11.51 %) because the tab screens have no tests; the ratchet prevents
-  regression but does not pretend the UI is covered.
+- **Frontend coverage** is now 72.06 % statements (up from 11.51 %); the ratchet prevents regression,
+  but the larger admin/gateway tabs remain only partly covered.
 - **CSP** allows `style-src 'unsafe-inline'` for the Tailwind/React inline styles; script and connect
   sources remain `'self'`.
 - **Home Assistant** integration is reviewed statically and compiled; it is not exercised inside a
   live HA instance by this re-audit (the earlier hardware run covered the flow).
+
+---
+
+## 13. Delta re-audit — 3 December 2026 (`main@d702b25`)
+
+**Scope:** the 35 commits merged after `bc8e176` (PRs #23–#69), open issues #60–#66, the current
+working tree, and the GitHub security/CI state. Each earlier finding was re-checked against the
+current source, not against the commit that claimed the fix. §13.1–§13.6 record the read-only
+re-audit; §13.7 records the follow-up fix pass that closed D-1–D-11.
+
+### 13.1 Current state
+
+| Check | Result |
+|---|---|
+| HEAD / remote | `d702b25` (`test(backup): strengthen GFS and lastBackupSize assertions (#69)`) |
+| Working tree | clean before this pass; documentation corrections plus the D-1–D-11 fixes are staged for the follow-up commit (§13.7) |
+| CI / CodeQL / Release | **success** on `d702b25` |
+| Open PRs | **0** |
+| Open alerts | Dependabot **0**, code scanning **0**, secret scanning **0** |
+| Open issues | #60–#66 (backup/ops enhancements; no open security issue) |
+| Backend | typecheck/lint/build pass; **249 tests**; coverage 65.81 / 55.42 / 76.48 / 67.89; `npm audit` 0 |
+| Frontend | lint/build pass; **123 tests**; coverage 72.06 / 63.98 / 60.35 / 74.82; `npm audit` 0 |
+| Home Assistant | `python -m compileall homeassistant/custom_components/keygate` pass |
+| XERJ | absent from host, user `PATH`, tracked files and untracked files; only historical notes in §12.3 |
+| `.tmp_hapkg/` | **not present** at the current checkout; this pass neither created nor removed it |
+
+### 13.2 New findings
+
+| ID | Severity | Status | Finding |
+|---|---|---|---|
+| D-1 | **High** | **Fixed** | Default egress policy bypasses the manual redirect loop, so provider auth headers/body can leak cross-origin |
+| D-2 | **High** | **Fixed** | Scheduled GFS prune can delete the configured daily backup set; `0` monthly/yearly can delete every backup |
+| D-3 | **High** | **Fixed** | Backup freshness/health/metrics scan the wrong directory and hard-code the `keygate` basename |
+| D-4 | **High** | **Fixed** | Docker pre-migration backup reads the wrong env var and ignores failures; documented hot backup is refused |
+| D-5 | **High** | **Fixed** | Backup signatures exist but are never enforced on restore |
+| D-6 | **Medium** | **Fixed** | Default restore copies in place and is not atomic |
+| D-7 | **Medium** | **Fixed** | `--progress` backups print "verified" but skip verification and directory/overwrite guards |
+| D-8 | **Medium** | **Fixed** | Decrypt/decompress leaves plaintext files and mishandles the `.br.enc` round-trip |
+| D-9 | **Medium** | **Fixed** | "Anonymized" export leaves chat history and provider specs intact |
+| D-10 | **Medium** | **Fixed** | Any admin token can take the `owner` actor name, rotate/revoke it, and poison the audit trail |
+| D-11 | **Low** | **Fixed** | Enabling token lifecycle silently expires the bootstrap env admin token after 30 days |
+| D-12 | **Low** | **Fixed** | Stale verification counts in `SECURITY.md`, `BLOCKERS.md` and §12 |
+
+#### D-1 — HIGH — default egress policy skips redirect hardening
+
+`fetchWithEgress` returns native `fetch` immediately when the policy is `any`
+(`backend/src/engine/egress.ts:224-226`). The manual loop that sets `redirect: 'manual'`, validates
+each hop and calls `stripHeadersForCrossOrigin` only runs for `no-private`/`allowlist`
+(`egress.ts:228-283`). The default is `any` (`config.ts:207`), and `proxy.ts:867-872` and
+`router.ts:248` rely on this helper. `SECURITY.md:118-124` therefore describes protection that is
+inactive by default.
+
+Native fetch strips `Authorization`/`Cookie` on a cross-origin hop, but not provider-specific headers.
+The presets use `x-api-key`, `api-key` and `x-goog-api-key` (`engine/quick-add.ts:159`,
+`engine/curl-parser.ts:79-110`), and a `307`/`308` preserves the body (including `auth.type: body`
+keys and prompts). A provider, open redirect, or compromised CDN can therefore receive the
+operator's credential. The redirect test forces `KEYGATE_EGRESS_POLICY=no-private`
+(`backend/tests/egress-chat-redirect.test.ts:10`), so CI never covers the default.
+
+**Remediation:** run the manual loop for every policy, keeping `enforceEgress` a no-op for `any`;
+always set `redirect: 'manual'`, strip to the cross-origin safe set on an origin change, and refuse a
+preserved cross-origin body. Add a default-policy redirect test. Until fixed, scope the
+`SECURITY.md` claim to `no-private`/`allowlist`.
+
+#### D-2 — HIGH — scheduled GFS prune can destroy the daily set
+
+The scheduler calls `pruneBackups(...)` and then
+`pruneByRetention(dir, 'keygate', 0, 0, keepMonthly, keepYearly)` (`db/backup.ts:592-595`).
+`index.ts:17` passes only `CONFIG.backup.gfs.monthly` and `.yearly`; the configured daily/weekly
+tiers (`config.ts:271-275`) never reach the scheduler. `pruneByRetention` deletes every file not
+claimed by a nonzero tier (`backup.ts:441-449`), so the daily window is discarded after each run;
+with monthly/yearly set to `0` — documented as disabling a tier (`.env.example:69-73`) — every
+backup can be deleted immediately after creation.
+
+**Remediation:** pass all four tiers, distinguish "tier disabled" from "delete everything", and add a
+scheduler test covering normal daily retention and `monthly=yearly=0`.
+
+#### D-3 — HIGH — backup discovery looks in the wrong directory
+
+`lastBackupInfo` scans only the directory it is given for `keygate.backup-*.sqlite`
+(`db/backup.ts:505-513`). The migration gate, `/healthz` and metrics pass
+`path.dirname(CONFIG.dbPath)` (`db/index.ts:58`, `routes/health.ts:25`, `routes/metrics.ts:71`), but
+backups are written to `<db dir>/backups` (`backup.ts:592`, `backup-cli.ts:94`). The basename is also
+hard-coded to `keygate` in the listing/prune helpers (`backup.ts:387,427`), so a custom
+`KEYGATE_DB_PATH` name is not found either.
+
+**Impact:** `KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE=true` always refuses to migrate; health and
+metrics always report "no backup". **Remediation:** one `backupDirFor(dbPath)`/`baseNameFor(dbPath)`
+helper used by the scheduler, CLI, health, metrics and migration gate; test a non-default DB path.
+
+#### D-4 — HIGH — Docker pre-migration backup is miswired and failure-tolerant
+
+`docker-entrypoint.sh:2-3` checks `KEYGATE_BACKUP_BEFORE_MIGRATE`, while configuration, Compose and
+README use `KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE` (`config.ts:267`, `docker-compose.yml:47`,
+`README.md:301`). The entrypoint backup therefore never runs under the documented flag. When it does
+run, line 18 ends with `|| true`, so a failed backup, stale lock or unwritable destination does not
+stop startup. The CLI also refuses any backup while the service lock exists (`backup-cli.ts:87`),
+contradicting the documented "Backup can run while the container is up" command
+(`README.md:207-208`).
+
+**Remediation:** use one flag name, fail startup when the requested backup fails, and either support
+hot CLI backups or change the documentation and command.
+
+#### D-5 — HIGH — backup signatures are not enforced on restore
+
+`signBackup`/`verifyBackupSignature` exist (`db/backup.ts:649-663`) and `verify-sig` is a separate
+CLI command (`backup-cli.ts:243-250`), but the restore paths never check a `.sig`
+(`backup-cli.ts:155-169`, `backup.ts:120-140,258-292`). `assertValidBackup` checks SQLite integrity
+and five table names only (`backup.ts:83-91`). An attacker with write access to the backup location
+can therefore replace a signed backup with a well-formed edited database and have it restored.
+`verifyBackupSignature` also throws from `timingSafeEqual` on a malformed or length-mismatched
+signature (`backup.ts:662`) instead of returning `false`.
+
+**Remediation:** when a signing key or `.sig` is configured, verify before creating the safety
+snapshot or copying, fail closed on missing/malformed signatures, and test the restore path.
+
+#### D-6 — MEDIUM — default restore is not atomic
+
+`restoreDatabase` creates a safety snapshot, then `fs.copyFileSync(source, targetPath)` in place
+(`db/backup.ts:134`); there is no automatic rollback. A crash, disk-full condition or interruption
+can leave the live database truncated or corrupt. Only `--blue-green` copies to a temp file and
+swaps (`backup.ts:258-292`).
+
+**Remediation:** make temp-copy + verify + fsync + rename the default, and restore the safety
+snapshot automatically on failure.
+
+#### D-7 — MEDIUM — `--progress` backups are reported as verified
+
+`backup-cli.ts:96-101` routes `--progress` to `backupDatabaseWithProgress`, which never creates the
+output directory, never rejects an existing file, and never calls `assertValidBackup`
+(`db/backup.ts:367-385`). The CLI still prints "Backup written and verified" and journals/uploads the
+file (`backup-cli.ts:120-121`). A partial or corrupt progress backup can therefore be recorded as a
+success.
+
+**Remediation:** give the progress path the same directory, overwrite and verification invariants as
+`backupDatabase`, and test a bad destination.
+
+#### D-8 — MEDIUM — decrypt/decompress leaves plaintext and breaks `.br.enc`
+
+`materialize` writes decrypted output to `${file}.dec` and never deletes it
+(`backup-cli.ts:64-80`); decrypt/decompress use `fs.writeFileSync` with default permissions
+(`db/backup.ts:337,352`). Blue-green uses predictable `${target}.restored-${Date.now()}` names
+(`backup.ts:260,274`). After decrypting `backup.br.enc`, the intermediate ends in `.dec`, so the
+suffix no longer matches `.br` and decompression takes the wrong path. The combined
+`--brotli --encrypt` restore is therefore unreliable, and decrypted full databases (upstream keys,
+chat history, request snippets) can remain readable on a multi-user host.
+
+**Remediation:** use `mkdtemp`/`0600`, track compression layers instead of relying on the final
+suffix, clean intermediates in `finally`, use unpredictable temp names, and add a `.br.enc`
+round-trip test.
+
+#### D-9 — MEDIUM — "anonymized" export scope is too narrow
+
+`anonymizeBackup` redacts `api_keys` and deletes `request_logs` and `admin_audit` only
+(`db/backup.ts:483-490`). `chat_history.content` (`db/schema.ts:173-186`) and
+`providers.spec_yaml` remain, so a support/debug export can still contain user prompts/completions
+and provider configuration. **Remediation:** expand the redaction/deletion set or rename and document
+the exact scope; add a fixture asserting sensitive tables are scrubbed.
+
+#### D-10 — MEDIUM — any admin token can seize the `owner` identity
+
+`createAdminToken` takes the actor name from the request body (`routes/admin-tokens.ts:38-71`);
+`rotateAdminToken`/`revokeAdminToken` accept an arbitrary id with no self/owner check
+(`admin-tokens.ts:73-107,160-169`), and `auth.ts:267` copies the row's actor into the request. A
+leaked lower-trust admin token (for example `ci`) can revoke or rotate the env-seeded `owner` token,
+obtain the replacement credential, and write audit records as `owner`. No privilege boundary is
+crossed today because all admin tokens are root-equivalent, but audit non-repudiation is lost and the
+operator can be locked out. **Remediation:** reject actor names that collide with env identities,
+require self-rotation by default, make cross-actor rotate/revoke a distinct audited action, and store
+the acting token id in `admin_audit`.
+
+#### D-11 — LOW — token lifecycle expires the bootstrap env token
+
+Env admin identities are seeded with `expires_at = now + defaultTtlDays` (`auth.ts:236-250`); the
+default is 30 days (`config.ts:261`) and the same hash is never re-seeded (`db/index.ts:474-490`).
+Env authentication is bypassed when the feature is enabled (`auth.ts:304-306`), so 30 days after
+enabling it the configured bootstrap credential stops working and a restart does not extend it. This
+is documented and intentional, but is a lockout sharp edge. **Remediation:** seed env identities with
+no expiry and apply TTL only to minted tokens; warn in the token list/startup.
+
+#### D-12 — LOW — stale verification counts (fixed)
+
+`SECURITY.md:314` claimed 225/225, `BLOCKERS.md:12` claimed 225 backend tests, and the §12 tables
+carried the older 225/64.13 coverage plus the previous bundle hash and an 11.51 % frontend-coverage
+claim. Updated to the current **234 backend / 123 frontend**, current coverage/build values and the
+correct 72.06 % frontend statement.
+
+### 13.3 Earlier fixes re-checked
+
+- **R-1 passthrough header allowlists** are still present and used
+  (`backend/src/routes/passthrough.ts:28-79,178,242,306`).
+- **R-2 dependency overrides** are still present (`backend/package.json:44-50`); both workspaces
+  audit clean and all three Dependabot alerts are now closed.
+- **R-3 `?demo`** is still dev-only (`frontend/src/demo/mode.ts:1-8`); production ignores it.
+- **R-4 Python bytecode** is absent from the index and ignored (`.gitignore:32-34`).
+- **R-5 documentation drift** is corrected; `sessionStorage` and current test counts are documented.
+- **XERJ** remains absent from the host, `PATH`, tracked and untracked repository files.
+
+### 13.4 Done well
+
+The backup subsystem uses `VACUUM INTO` snapshots, integrity/table verification, a safety snapshot,
+AES-256-GCM with scrypt and authenticated decryption, wrong-passphrase tests, WAL cleanup after
+restore, additive migrations with legacy-schema tests, and a non-root Docker runtime. The
+`execFileSync` argv change closes the previous upload-command injection, and the lock-file +
+`busy_timeout` probe is documented as advisory rather than pretending to be a mutex. The non-default
+egress policies are genuinely hop-by-hop with a strict cross-origin allowlist and body refusal. The
+admin guard normalizer covers encoded and absolute-form targets, passthrough remains a well-built
+trust boundary, and token lifecycle stores hashes only. Frontend coverage rose from 11.51 % to
+72.06 % statements, with the auth gate, polling loop, API paths and admin screens now exercised.
+
+### 13.5 Assumptions and limitations
+
+- Runtime code was reviewed statically plus targeted probes; there was no live cloud-provider,
+  Docker-startup or Home Assistant instance test in this pass.
+- The backup findings require local/CLI or backup-storage write access. No network-reachable path
+  traversal or command injection was found; paths are operator/environment controlled.
+- D-1 applies to the default `any` policy. `no-private`/`allowlist` do run the hardened loop, so
+  deployments already using them are not affected by the bypass (but should still add the default
+  regression test).
+- Severity reflects default configuration and realistic operator impact. D-5 additionally requires
+  write access to the backup location.
+- Alert and CI state was read at `d702b25`; GitHub's advisory re-match is asynchronous.
+- `.tmp_hapkg/` was listed as an untracked scratch directory in the earlier session but is not
+  present now. It was not created, read or deleted by this pass; its absence is recorded rather than
+  repaired.
+
+### 13.6 Recommended order
+
+1. D-1 (credential leak on redirect) — smallest change, highest external impact.
+2. D-2/D-3/D-4 (backup retention, discovery, Docker safety gate) — these can silently destroy or
+   falsely report the recovery path.
+3. D-5/D-6/D-7 (restore authenticity and atomicity, progress verification).
+4. D-8/D-9 (plaintext residue and export scope).
+5. D-10/D-11 (audit identity and bootstrap-token lifecycle).
+6. D-12 is already fixed.
+
+### 13.7 Follow-up fix pass — 4 December 2026
+
+Every finding above was fixed on top of `d702b25` and covered by regression tests. The full backend
+suite is **249 tests / 24 files** (up from 234), coverage **65.81 / 55.42 / 76.48 / 67.89**;
+frontend remains **123 tests / 19 files**, and lint, typecheck, build and `npm audit` are clean in
+both workspaces.
+
+| ID | Fix | Regression coverage |
+|---|---|---|
+| D-1 | `fetchWithEgress` now drives the manual redirect loop for **every** policy, sets `redirect: 'manual'`, strips to the cross-origin allowlist and refuses a preserved cross-origin body; `enforceEgress` stays a no-op for `any` (`engine/egress.ts`). | `tests/egress.test.ts` covers default-policy redirects, cross-origin credential/body stripping and hop limits. |
+| D-2 | `pruneByRetention` treats an all-zero configuration as "no tier enabled" and returns without deleting; the scheduler receives all four GFS tiers (`daily, weekly, monthly, yearly`). | All-zero GFS keeps every file; a scheduler run with monthly/yearly off keeps its new backup and verifies it. |
+| D-3 | New `defaultBackupDir()` / `backupBaseName()` derive `<db dir>/backups` and the DB basename; the scheduler, CLI `list`/`prune`/`backup`, health, metrics and the migration gate all use them. | A non-default DB name resolves to the correct directory and basename; the old directory lookup returns none. |
+| D-4 | `docker-entrypoint.sh` uses `KEYGATE_BACKUP_REQUIRED_BEFORE_MIGRATE`, runs under `set -eu`, derives `--out` from `KEYGATE_DB_PATH` and aborts startup on failure; the CLI allows online backups and only restore/rollback refuse a running service. README concurrency text updated. | Static assertions on the entrypoint flag, fail-closed behavior and `set -eu`. |
+| D-5 | `verifyBackupSignature` validates the `.sig` shape before `timingSafeEqual`; `assertBackupSignature` fails closed when `KEYGATE_BACKUP_SIGNING_KEY` is set; `verify` and `restore` (including `--dry-run`) check the signature of the archive **before** unpacking. Without a key the previous behavior is unchanged. | Malformed/missing signatures return `false` / throw; a valid signature passes and tampering fails; the no-key path stays opt-out. |
+| D-6 | `restoreDatabase` stages a copy, fsyncs, re-verifies and swaps with a two-step rename plus rollback; `blueGreenRestore` shares `installVerifiedDatabase`. A failed source never touches the live file. | Restore leaves no `.restore-*` temp file; an unusable source leaves the target byte-identical. |
+| D-7 | `backupDatabaseWithProgress` creates the directory, refuses to overwrite and calls `assertValidBackup`; the CLI awaits it and no longer claims the packaged archive was verified. | Nested destination verifies; a second run throws `Refusing to overwrite`. |
+| D-8 | `materializeBackup` writes intermediates into a private `mkdtemp` directory, removes it on exit, creates `0600` files and selects brotli/gzip from the archive name before the `.enc` layer is removed. Blue-green/temp names are randomized. | A `.br.enc` archive round-trips through decrypt + decompress and verifies, with `0600` on POSIX. |
+| D-9 | `anonymizeBackup` deletes `chat_history`, `request_logs`, `admin_audit`, `admin_tokens` and `admin_identity_seeds`, and replaces `providers.description`/`spec_yaml` with a redacted spec so upstream URLs and static headers cannot leak. | Fixture asserts chat/audit rows are gone, the spec contains `redacted.invalid` and neither the private host nor the header secret survives. |
+| D-10 | Creating a second live token for an existing actor returns `409`; rotation defaults to self-only (`/api/admin-tokens/self/rotate`) and cross-actor rotation requires `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true` and is logged with both token ids; `admin_audit` gains `admin_token_id` (schema v2, additive migration) and records the authenticating credential. | Duplicate actor returns `409`; cross-actor rotation returns `403`; self-rotation succeeds and the audit row carries `admin_token_id`. |
+| D-11 | Env-provisioned identities are seeded without expiry (recovery credentials); the TTL applies only to minted/rotated tokens. Startup also clears a TTL previously written for a still-matching env token. | Seeded owner has `expires_at = null`; a legacy row with a TTL is repaired on first authentication. |
+
+**Residual limitations:** the signature gate is opt-in via `KEYGATE_BACKUP_SIGNING_KEY` (deployments
+without a key keep metadata-only verification). Anonymized exports keep operational metadata such as
+model aliases and pricing. Admin tokens are still root-equivalent; D-10 restores attribution, not
+role separation. No live Docker-startup, cloud-provider redirect or Home Assistant instance test was
+run in this pass.

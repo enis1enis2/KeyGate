@@ -12,8 +12,8 @@ in if a credential is lost.
 
 | Area | Lifecycle off (default) | Lifecycle on |
 | :--- | :--- | :--- |
-| Admin auth | Compared with `KEYGATE_ADMIN_TOKEN` / `KEYGATE_ADMIN_TOKENS` on every request | Read from SQLite; env identities are seeded on the first authenticated request |
-| Admin rotation/revocation | Unavailable (`403`) | `/api/admin-tokens` and the **Admin Tokens** console tab |
+| Admin auth | Compared with `KEYGATE_ADMIN_TOKEN` / `KEYGATE_ADMIN_TOKENS` on every request | Read from SQLite; env identities are seeded on the first authenticated request and never expire |
+| Admin rotation/revocation | Unavailable (`403`) | `/api/admin-tokens` and the **Admin Tokens** console tab; rotation defaults to the caller's own token |
 | New gateway keys | Never expire unless `expires_in_days` is set | Default to `KEYGATE_TOKEN_TTL_DAYS` |
 | Gateway key rotation/expiry | Unavailable (`403`) | Per-key and bulk rotation, expiry editor, revoke |
 | Console | No expiry indicators | 7-day expiry badges, page alerts and a dashboard alert |
@@ -63,10 +63,15 @@ falling back to the environment token.
 
 ## Working with expiring tokens
 
+- `KEYGATE_TOKEN_TTL_DAYS` applies to credentials you mint or rotate. **Env admin identities never
+  expire**, because they are the recovery path if every managed credential is lost.
 - Tokens whose expiry is within **7 days** get an amber badge (`Expires in N days`), an alert on
   the **Gateway Keys** and **Admin Tokens** pages, and a dashboard alert for gateway keys.
 - `Never` means no expiry. `Expired` means requests with that token are already rejected.
 - The console threshold is presentation only; the backend enforces the exact `expires_at`.
+- Rotating a different actor's token is refused (`403`) unless
+  `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true`. The audit trail records the authenticating token id,
+  so a rotated identity stays distinguishable from the original holder.
 
 ### Rotate one credential
 
@@ -142,7 +147,7 @@ that already expired. Set a new expiry (or rotate) while enabled before switchin
 | `GET /api/admin-tokens` | List admin tokens (masked; no hashes) |
 | `POST /api/admin-tokens` | Issue a token for an actor |
 | `POST /api/admin-tokens/self/rotate` | Rotate the credential making the request |
-| `POST /api/admin-tokens/{id}/rotate` | Rotate another admin token |
+| `POST /api/admin-tokens/{id}/rotate` | Rotate another admin token (needs `KEYGATE_ALLOW_CROSS_ACTOR_TOKEN_ADMIN=true`) |
 | `POST /api/admin-tokens/{id}/expiry` | Set expiry; `0` removes it |
 | `POST /api/admin-tokens/{id}/revoke` | Revoke immediately |
 | `POST /api/gateway-keys/{id}/rotate` | Rotate one gateway key |

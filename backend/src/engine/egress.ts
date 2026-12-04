@@ -208,11 +208,12 @@ async function resolveRedirectTarget(location: string, current: URL, response: R
 }
 
 /**
- * Fetch that enforces the egress policy on every redirect hop. With `no-private`/`allowlist`
- * the built-in redirect follower is bypassed: each `Location` is validated before any request
- * is made to it, so an upstream 3xx cannot reach loopback, private or metadata addresses.
- * The default `any` policy keeps the previous behavior (native redirect following) because
- * every target is permitted by definition.
+ * Fetch that enforces the egress policy on every redirect hop. The built-in redirect follower is
+ * always bypassed, for every policy: each `Location` is validated before any request is made to
+ * it, so an upstream 3xx cannot reach loopback, private or metadata addresses. Under the default
+ * `any` policy the target check is a no-op, but manual mode is still required so that provider
+ * credentials and the request body are stripped on a cross-origin hop. Native following would
+ * forward them, letting a permitted provider redirect the key to an unrelated host.
  */
 export async function fetchWithEgress(
   rawUrl: string | URL,
@@ -221,9 +222,6 @@ export async function fetchWithEgress(
 ): Promise<Response> {
   const initial = typeof rawUrl === 'string' ? rawUrl : rawUrl.toString();
   enforceEgress(initial, policy);
-  if (policy.policy === 'any') {
-    return fetch(initial, init);
-  }
 
   let url = new URL(initial);
   let method = (init.method ?? 'GET').toUpperCase();

@@ -115,13 +115,13 @@ the other call sites surface the refusal through their existing network-error
 handling. Refusal messages name the host and the setting, never the full URL
 (which may carry a provider key in its query string).
 
-Redirects are validated hop by hop. On a cross-origin hop every request header
-except `Accept`, `Accept-Encoding`, `Accept-Language`, `User-Agent` and `Range`
-is dropped — a denylist of well-known credential names is not enough because the
-provider auth header name is configurable (`auth.name`). A redirect that would
-preserve a request body across origins is refused outright: bodies can carry the
-provider key (`auth.type: body`) and cannot be sanitized safely. Same-origin
-redirects keep their headers and body.
+Redirects are validated hop by hop **for every egress policy, including the default `any`**.
+On a cross-origin hop every request header except `Accept`, `Accept-Encoding`, `Accept-Language`,
+`User-Agent` and `Range` is dropped — a denylist of well-known credential names is not enough
+because the provider auth header name is configurable (`auth.name`). A redirect that would
+preserve a request body across origins is refused outright: bodies can carry the provider key
+(`auth.type: body`) and cannot be sanitized safely. Same-origin redirects keep their headers and
+body.
 
 **This is a policy check, not a resolver.** It judges the literal host in the
 URL: a name that resolves to a private address is not caught here, and DNS
@@ -309,9 +309,9 @@ configured `METRICS_RETENTION_DAYS`.
 
 After any security-related change, the following must pass:
 
-- `npm run typecheck` — 0 errors
-- `npm run lint` — 0 warnings
-- `npm test` — 225/225 tests green
-- `npm audit` — 0 vulnerabilities
+- `npm run typecheck` in `backend/` — 0 errors
+- `npm run lint` in `backend/` and `frontend/` — 0 warnings
+- `npm test` in `backend/` and `frontend/` — all tests green (234 backend, 123 frontend at `d702b25`)
+- `npm audit` in `backend/` and `frontend/` — 0 vulnerabilities
 - A targeted smoke test of the affected surface (e.g., the management guard,
   passthrough confinement, or the pre-auth hook)

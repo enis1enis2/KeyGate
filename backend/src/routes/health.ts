@@ -1,8 +1,7 @@
-import path from 'path';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONFIG } from '../config.js';
 import { getDb, ApiKeyRepo } from '../db/index.js';
-import { lastBackupInfo, lastBackupSize } from '../db/backup.js';
+import { backupBaseName, defaultBackupDir, lastBackupInfo, lastBackupSize } from '../db/backup.js';
 
 export const healthRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/healthz', async (request, reply) => {
@@ -22,7 +21,7 @@ export const healthRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     const isHealthy = dbStatus === 'ok';
-    const backup = lastBackupInfo(path.dirname(CONFIG.dbPath));
+    const backup = lastBackupInfo(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath));
     return reply.status(isHealthy ? 200 : 503).send({
       status: isHealthy ? 'healthy' : 'unhealthy',
       uptimeSeconds: Math.floor(process.uptime()),
@@ -30,7 +29,7 @@ export const healthRoutes: FastifyPluginAsync = async (fastify) => {
       activeKeys,
       lastBackupPath: backup.path,
       lastBackupAgeSeconds: backup.ageMs === null ? null : Math.floor(backup.ageMs / 1000),
-      lastBackupSizeBytes: lastBackupSize(path.dirname(CONFIG.dbPath)),
+      lastBackupSizeBytes: lastBackupSize(defaultBackupDir(CONFIG.dbPath), backupBaseName(CONFIG.dbPath)),
       timestamp: new Date().toISOString(),
     });
   });

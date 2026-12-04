@@ -232,6 +232,8 @@ export interface AdminAuditRecord {
   id: string;
   /** Admin identity that made the request, or 'unauthenticated' when the guard rejected it. */
   actor: string;
+  /** Managed admin token id that authenticated the request, when lifecycle auth was used. */
+  admin_token_id: string | null;
   method: string;
   path: string;
   status_code: number;

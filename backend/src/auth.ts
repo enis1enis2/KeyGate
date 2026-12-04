@@ -28,6 +28,8 @@ declare module 'fastify' {
   interface FastifyRequest {
     /** Set by the management auth hook; consumed by the audit trail. */
     adminActor?: string;
+    /** Managed admin token row that authenticated the request (lifecycle mode only). */
+    adminTokenId?: string;
   }
 }
 
@@ -235,16 +237,26 @@ let adminTokensSeeded = false;
 // restart; changing the env value produces a new hash and therefore a new row.
 function seedAdminTokens(): void {
   if (adminTokensSeeded || !CONFIG.tokenLifecycle.enabled) return;
-  const ttlMs = CONFIG.tokenLifecycle.defaultTtlDays * 86_400_000;
-  const expiresAt = ttlMs > 0 ? Date.now() + ttlMs : null;
+  // DECISION: env-provisioned identities are recovery credentials. They stay non-expiring:
+  // a restart does not extend a TTL, so a 30-day expiry would eventually lock every operator out
+  // of the console with no in-band way back in. TTLs apply to tokens minted through the API.
   for (const identity of CONFIG.adminIdentities) {
     AdminTokenRepo.seedIfMissing({
       actor: identity.name,
       token_hash: hashToken(identity.token),
       token_prefix: identity.token.slice(0, 8),
       token_suffix: identity.token.slice(-4),
-      expires_at: expiresAt,
+      expires_at: null,
     });
+  }
+  // Upgrade repair: earlier versions seeded env identities with CONFIG.defaultTtlDays. Clear that
+  // deadline only for rows whose hash still matches an env token, so rotated-away credentials keep
+  // whatever the operator set.
+  for (const row of AdminTokenRepo.getAll()) {
+    if (!row.is_active || row.expires_at === null) continue;
+    if (CONFIG.adminIdentities.some((identity) => hashToken(identity.token) === row.token_hash)) {
+      AdminTokenRepo.setExpiry(row.id, null);
+    }
   }
   adminTokensSeeded = true;
 }
@@ -265,6 +277,7 @@ function authenticateAdminFromStore(rawToken: string, request: FastifyRequest): 
       return denialResult('expired_token', 'Admin token has expired.');
     }
     request.adminActor = record.actor;
+    request.adminTokenId = record.id;
     return { authenticated: true, actor: record.actor };
   } catch {
     return denialResult('invalid_token', 'Admin token store unavailable.');
