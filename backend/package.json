@@ -24,7 +24,9 @@
     "reencrypt:prod": "node dist/reencrypt.js",
     "backup": "tsx src/backup-cli.ts backup",
     "backup:verify": "tsx src/backup-cli.ts verify",
-    "restore": "tsx src/backup-cli.ts restore"
+    "restore": "tsx src/backup-cli.ts restore",
+    "restore-drill": "tsx src/restore-drill.ts",
+    "restore-drill:prod": "node dist/restore-drill.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.3.0",
