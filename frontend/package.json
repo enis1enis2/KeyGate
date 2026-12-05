@@ -18,7 +18,7 @@
     "test:e2e:install": "playwright install chromium"
   },
   "dependencies": {
-    "lucide-react": "^1.84.0",
+    "lucide-react": "^1.86.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
