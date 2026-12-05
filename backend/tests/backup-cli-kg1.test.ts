@@ -65,6 +65,7 @@ describe('backup CLI legacy KG1 archives', () => {
       NODE_ENV: 'test',
       KEYGATE_DB_PATH: dbPath,
       KEYGATE_BACKUP_PASSPHRASE: PASSPHRASE,
+      KEYGATE_BACKUP_SIGNING_KEY: '',
     };
     const output = runCli(
       ['verify', archive, '--decrypt', '--deep', '--require-manifest'],
@@ -86,6 +87,7 @@ describe('backup CLI legacy KG1 archives', () => {
       ...process.env,
       NODE_ENV: 'test',
       KEYGATE_DB_PATH: dbPath,
+      KEYGATE_BACKUP_SIGNING_KEY: '',
     };
     delete env.KEYGATE_BACKUP_PASSPHRASE;
 
